@@ -3,14 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ArrowUp, Menu, X, Compass, Layers, User, Briefcase, Mail, Linkedin, Instagram, MessageCircle, ChevronDown, Sparkles, Play, BookOpen, ExternalLink, Award, Check, GraduationCap, ChevronLeft, ChevronRight, Map, FileText, Download, Sun, Moon, Globe, Medal } from 'lucide-react';
 import { ALL_PROJECTS, Project, personalInfo, visualJourneyData, type JourneyItem, experiences, education, visualCertificates, textCertificates } from './data';
-import { IketSundaDetail } from './components/IketSundaDetail';
-import { AntabogaDetail } from './components/AntabogaDetail';
-import { PosterCollectionDetail } from './components/PosterCollectionDetail';
-import { StickerPackDetail } from './components/StickerPackDetail';
+
+const IketSundaDetail = lazy(() => import('./components/IketSundaDetail').then(module => ({ default: module.IketSundaDetail })));
+const AntabogaDetail = lazy(() => import('./components/AntabogaDetail').then(module => ({ default: module.AntabogaDetail })));
+const PosterCollectionDetail = lazy(() => import('./components/PosterCollectionDetail').then(module => ({ default: module.PosterCollectionDetail })));
+const StickerPackDetail = lazy(() => import('./components/StickerPackDetail').then(module => ({ default: module.StickerPackDetail })));
 import saniyAvatar1 from './assets/images/Foto Saniy-01.png';
 import saniyAvatar2 from './assets/images/Foto Saniy-02.png';
 import flowchartImg from './assets/images/Flowchart Deris-01.png';
@@ -145,35 +146,48 @@ const resolveBookPreview = (pathStr: string | undefined): string => {
   return pathStr;
 };
 
+// Eager-load semua gambar aset (diperlukan untuk resolveStickerImage yang sync)
+// Cache via Map agar lookup lebih cepat dari O(n) object key scan
 const stickerImages = import.meta.glob<{ default: string }>('./assets/images/**/*', { eager: true });
+
+// Pre-index gambar by filename untuk lookup O(1) — menghindari scan O(n) setiap render
+const imageIndex = new globalThis.Map<string, string>();
+for (const [key, mod] of Object.entries(stickerImages)) {
+  const filename = key.split('/').pop() || '';
+  if (filename && !imageIndex.has(filename)) {
+    imageIndex.set(filename, mod.default);
+  }
+  // Juga index by lowercase filename untuk case-insensitive lookup
+  const filenameLower = filename.toLowerCase();
+  if (filenameLower && !imageIndex.has(filenameLower)) {
+    imageIndex.set(filenameLower, mod.default);
+  }
+}
 
 const resolveStickerImage = (pathStr: string): string => {
   if (!pathStr) return '';
   
-  // Extract filename only, then build correct glob key
+  // Extract filename only
   const filename = pathStr.split('/').pop() || '';
   if (!filename) return pathStr;
   
-  // Try direct match with ./assets/images/ prefix
-  const key = `./assets/images/${filename}`;
-  const resolved = stickerImages[key];
-  if (resolved) return resolved.default;
+  // O(1) lookup via pre-built index (jauh lebih cepat dari Object.keys() scan)
+  const direct = imageIndex.get(filename);
+  if (direct) return direct;
   
-  // Try all keys and find by filename match
-  const allKeys = Object.keys(stickerImages);
-  const matchedKey = allKeys.find(k => k.endsWith('/' + filename));
-  if (matchedKey) return stickerImages[matchedKey].default;
-
-  // Extension-insensitive fallback (e.g. .jpg mismatch with .jpeg)
+  // Case-insensitive fallback
+  const lower = filename.toLowerCase();
+  const lowerMatch = imageIndex.get(lower);
+  if (lowerMatch) return lowerMatch;
+  
+  // Extension-insensitive fallback (e.g. .jpg vs .jpeg)
   const dotIndex = filename.lastIndexOf('.');
-  const baseName = dotIndex !== -1 ? filename.substring(0, dotIndex) : filename;
-  const matchNoExt = allKeys.find(k => {
-    const kFilename = k.split('/').pop() || '';
-    const kDotIndex = kFilename.lastIndexOf('.');
-    const kBaseName = kDotIndex !== -1 ? kFilename.substring(0, kDotIndex) : kFilename;
-    return kBaseName.toLowerCase() === baseName.toLowerCase();
-  });
-  if (matchNoExt) return stickerImages[matchNoExt].default;
+  const baseName = dotIndex !== -1 ? filename.substring(0, dotIndex).toLowerCase() : filename.toLowerCase();
+  for (const [key, val] of imageIndex.entries()) {
+    const kDot = key.lastIndexOf('.');
+    const kBase = kDot !== -1 ? key.substring(0, kDot).toLowerCase() : key.toLowerCase();
+    if (kBase === baseName) return val;
+  }
   
   return pathStr;
 };
@@ -207,6 +221,35 @@ const resolveNotebookImage = (pathStr: string): string => {
   return pathStr;
 };
 
+
+// =====================================================
+// Custom useInView hook: lazy-render konten berat
+// Hanya render/mount konten saat elemen masuk ke viewport
+// Mencegah browser layout/paint konten yang belum terlihat
+// =====================================================
+function useInView(options?: IntersectionObserverInit) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [isInView, setIsInView] = useState(false);
+
+  useEffect(() => {
+    if (!('IntersectionObserver' in window)) {
+      setIsInView(true); // Fallback: selalu render jika IO tidak support
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        setIsInView(true);
+        observer.disconnect(); // Hanya perlu trigger sekali
+      }
+    }, { threshold: 0.05, rootMargin: '100px', ...options });
+
+    const current = ref.current;
+    if (current) observer.observe(current);
+    return () => { if (current) observer.unobserve(current); observer.disconnect(); };
+  }, []);
+
+  return { ref, isInView };
+}
 
 // high-performance decimal count up utility component
 function DecimalCountUp({ value, duration = 1500 }: { value: number; duration?: number }) {
@@ -382,8 +425,7 @@ function InteractiveLeaflet({ printCampaigns, setZoomImage }: { printCampaigns: 
               className="absolute inset-0 p-4 bg-[#FAFAFA]"
             >
               <div className="w-full h-full relative rounded-xl overflow-hidden shadow-inner border border-gray-100 flex items-center justify-center">
-                <img
-                  src={activeSide === 'front' ? frontImg : insideImg}
+                <img loading="lazy" decoding="async" src={activeSide === 'front' ? frontImg : insideImg}
                   alt={activeSide === 'front' ? "Cover & Outer Folds" : "Internal Detailed Content & Guide"}
                   className="w-full h-full object-contain transition-transform duration-700 hover:scale-[1.03]"
                   referrerPolicy="no-referrer"
@@ -547,8 +589,7 @@ function InteractiveMerchantSlider({ merchantDeployments, setZoomImage }: { merc
               className="absolute inset-0 p-4 bg-[#FAFAFA]"
             >
               <div className="w-full h-full relative rounded-xl overflow-hidden shadow-inner border border-gray-100 flex items-center justify-center bg-white">
-                <img
-                  src={currentImg}
+                <img loading="lazy" decoding="async" src={currentImg}
                   alt={details.title}
                   className="w-full h-full object-contain transition-transform duration-700 hover:scale-[1.04]"
                   referrerPolicy="no-referrer"
@@ -621,8 +662,7 @@ function InteractiveMerchantSlider({ merchantDeployments, setZoomImage }: { merc
                     : 'border-brand-brown/20 opacity-60 hover:opacity-100'
                 }`}
               >
-                <img 
-                  src={resolvedThumb} 
+                <img loading="lazy" decoding="async" src={resolvedThumb} 
                   alt={`Thumbnail ${idx + 1}`} 
                   className="w-full h-full object-cover"
                   referrerPolicy="no-referrer"
@@ -701,8 +741,7 @@ function InteractivePostersShowcase({ campaignPosters, setZoomImage }: { campaig
                 
                 {/* Poster Content Panel */}
                 <div className="w-full h-full relative bg-[#FAF9F6] flex items-center justify-center p-1">
-                  <img
-                    src={resolvedImg}
+                  <img loading="lazy" decoding="async" src={resolvedImg}
                     alt={details.title}
                     className="w-full h-full object-contain filter saturate-[0.98] transition-all duration-500 group-hover:scale-[1.03] group-hover:saturate-[1.02]"
                     referrerPolicy="no-referrer"
@@ -760,6 +799,159 @@ function InteractivePostersShowcase({ campaignPosters, setZoomImage }: { campaig
           );
         })}
       </div>
+    </div>
+  );
+}
+
+// =====================================================
+// WolbachiaFeaturedVisuals: Komponen lazy-mount
+// Panel visual kanan di Featured Case Studies 
+// (12 feed + brosur + 2 leaflet = 15 gambar)
+// Hanya di-render saat masuk viewport untuk mencegah lag
+// =====================================================
+interface WolbachiaVisualsProps {
+  wolbachiaBrosur1: string;
+  wolbachiaMascot: string;
+  wolbachiaLeaflet1: string;
+  wolbachiaLeaflet2: string;
+  feedImages: string[];
+  setActiveVideoUrl: (url: string | null) => void;
+  setZoomImage: (img: string | null) => void;
+}
+
+function WolbachiaFeaturedVisuals({
+  wolbachiaBrosur1,
+  wolbachiaMascot,
+  wolbachiaLeaflet1,
+  wolbachiaLeaflet2,
+  feedImages,
+  setActiveVideoUrl,
+  setZoomImage,
+}: WolbachiaVisualsProps) {
+  const { ref, isInView } = useInView({ rootMargin: '150px', threshold: 0.01 });
+
+  return (
+    <div ref={ref} className="lg:col-span-6 flex items-center justify-center relative py-6">
+      {!isInView ? (
+        // Skeleton placeholder: jaga layout height, animasi shimmer
+        <div className="w-full bg-[#D8F0F7]/60 rounded-[2rem] border border-[#9DDBF2]/50 p-5 grid grid-cols-2 gap-4 animate-pulse" aria-hidden="true">
+          {/* Skeleton panel 1: video */}
+          <div className="col-span-2 aspect-[16/9] rounded-2xl bg-[#AEE1F5]/40" />
+          {/* Skeleton panel 2: feed grid */}
+          <div className="aspect-square rounded-xl bg-[#AEE1F5]/40" />
+          {/* Skeleton panel 3: leaflet */}
+          <div className="aspect-square rounded-xl bg-[#AEE1F5]/40" />
+        </div>
+      ) : (
+        // Konten asli — hanya di-mount saat visible
+        <>
+          {/* Floating mascot character */}
+          <div className="absolute top-2 right-4 bg-white border-2 border-brand-brown rounded-full px-3 py-1.5 text-xs font-mono font-bold text-brand-brown text-center shadow-md animate-bob hover:scale-110 hover:rotate-6 transition-all duration-300 z-20 flex items-center gap-2 select-none cursor-help">
+            <img loading="lazy" decoding="async" src={wolbachiaMascot}
+              alt="Woli Mascot"
+              className="w-6 h-6 object-contain rounded-full shrink-0"
+              referrerPolicy="no-referrer"
+            />
+            <span>Woli Mascot</span>
+          </div>
+
+          {/* Magazine styled mock panels */}
+          <div className="w-full bg-[#D8F0F7] rounded-[2rem] border border-[#9DDBF2] p-5 shadow-inner grid grid-cols-2 gap-4">
+
+            {/* Panel 1: Video Player Card */}
+            <div
+              onClick={() => setActiveVideoUrl("https://drive.google.com/file/d/1-5TsFPw2RAMpzu7O1M131ZB8W1PjR2Hl/view?usp=drive_link")}
+              className="col-span-2 aspect-[16/9] rounded-2xl border border-brand-brown/15 relative overflow-hidden p-4 flex flex-col justify-between group/video cursor-pointer shadow-md hover:shadow-lg transition-all hover:scale-[1.01]"
+            >
+              <img loading="lazy" decoding="async" src={wolbachiaBrosur1}
+                alt="Brosur Background"
+                className="absolute inset-0 w-full h-full object-cover z-0 transition-transform duration-500 group-hover/video:scale-105"
+                referrerPolicy="no-referrer"
+              />
+              <div className="absolute inset-0 bg-[#0C1E33]/45 z-[5] transition-colors duration-300 group-hover/video:bg-black/55" />
+              <span className="font-mono text-[9px] text-[#AEE1F5] uppercase tracking-widest leading-none font-bold block z-10">
+                ✦ Visual Asset 01: Character Campaign
+              </span>
+              <div className="absolute inset-0 flex items-center justify-center z-10 pointer-events-none">
+                <div className="w-12 h-12 rounded-full bg-[#F29913]/90 text-[#352214] flex items-center justify-center shadow-lg transform transition-all group-hover/video:scale-110 group-hover/video:bg-[#FF8A8A] group-hover/video:text-white pointer-events-auto">
+                  <Play className="w-5 h-5 fill-current ml-0.5" />
+                </div>
+              </div>
+              <div className="w-full text-center py-1 bg-black/45 backdrop-blur-sm rounded-lg border border-white/10 z-10 self-center">
+                <span className="font-mono text-[9px] text-[#AEE1F5] uppercase font-bold tracking-wide">MAIN EXPLAINER MOTION GRAPHIC &bull; TAP TO WATCH</span>
+              </div>
+              <div className="flex items-center justify-between z-10">
+                <span className="font-mono text-[9.5px] text-white/80 font-medium">High Definition Resolution</span>
+                <span className="font-mono text-[9.5px] text-[#ffe082] font-semibold flex items-center gap-1">
+                  <span>Google Drive Player</span>
+                  <span>🎬</span>
+                </span>
+              </div>
+            </div>
+
+            {/* Panel 2: Instagram Feed Grid (12 gambar) */}
+            <div className="aspect-square bg-white rounded-xl border border-brand-brown/10 p-3 flex flex-col justify-between hover:border-brand-brown transition-all duration-300">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[8px] text-brand-orange uppercase font-bold tracking-wider leading-none">Instagram Carousel</span>
+                <span className="font-mono text-[7px] text-brand-brown/40 block leading-none">12 Slides</span>
+              </div>
+              <div className="grid grid-cols-4 gap-1 my-1 overflow-hidden">
+                {feedImages.map((imgSrc, idx) => (
+                  <div
+                    key={idx}
+                    onClick={(e) => { e.stopPropagation(); setZoomImage(imgSrc); }}
+                    className="aspect-square rounded bg-[#FAF6F0] overflow-hidden border border-brand-brown/5 hover:scale-110 transition-transform duration-200 cursor-zoom-in"
+                  >
+                    <img loading="lazy" decoding="async" src={imgSrc}
+                      alt={`Feed ${idx + 1}`}
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  </div>
+                ))}
+              </div>
+              <span className="font-mono text-[7.5px] text-brand-brown/50 block leading-none text-left">Click image to zoom</span>
+            </div>
+
+            {/* Panel 3: Print Leaflet */}
+            <div className="aspect-square bg-white rounded-xl border border-brand-brown/10 p-3 flex flex-col justify-between hover:border-brand-brown transition-all duration-300">
+              <span className="font-mono text-[8px] text-brand-gold uppercase font-bold tracking-wider leading-none">Print Leaflet</span>
+              <div className="grid grid-cols-2 gap-1.5 my-1.5 flex-1 relative min-h-0">
+                {/* Left: Inside Leaflet */}
+                <div
+                  onClick={(e) => { e.stopPropagation(); setZoomImage(wolbachiaLeaflet2); }}
+                  className="relative rounded-lg overflow-hidden border border-brand-brown/10 bg-brand-cream/10 h-full flex items-center justify-center shadow-sm hover:scale-[1.04] duration-300 transition-all cursor-zoom-in group/leaf2"
+                >
+                  <img loading="lazy" decoding="async" src={wolbachiaLeaflet2}
+                    alt="Leaflet Inside Panel"
+                    className="w-full h-full object-cover"
+                    referrerPolicy="no-referrer"
+                  />
+                  <div className="absolute inset-x-0 bottom-0 bg-black/60 py-1 text-center opacity-0 group-hover/leaf2:opacity-100 transition-opacity duration-200">
+                    <span className="text-white text-[7px] font-mono uppercase tracking-wider">🔍 Inside</span>
+                  </div>
+                </div>
+                {/* Right: Outside Leaflet */}
+                <div
+                  onClick={(e) => { e.stopPropagation(); setZoomImage(wolbachiaLeaflet1); }}
+                  className="relative rounded-lg overflow-hidden border border-brand-brown/10 bg-brand-cream/10 h-full flex items-center justify-center shadow-sm hover:scale-[1.04] duration-300 transition-all cursor-zoom-in group/leaf1"
+                >
+                  <img loading="lazy" decoding="async" src={wolbachiaLeaflet1}
+                    alt="Leaflet Outside Panel"
+                    className="w-full h-full object-cover"
+                    referrerPolicy="no-referrer"
+                  />
+                  <div className="absolute inset-x-0 bottom-0 bg-black/60 py-1 text-center opacity-0 group-hover/leaf1:opacity-100 transition-opacity duration-200">
+                    <span className="text-white text-[7px] font-mono uppercase tracking-wider">🔍 Outside</span>
+                  </div>
+                </div>
+              </div>
+              <span className="font-mono text-[8px] text-brand-brown/40 block leading-none">Tri-Fold Brochure (Outer &amp; Inner Panels)</span>
+            </div>
+
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -826,11 +1018,11 @@ export default function App() {
     return resolveStickerImage(`/src/assets/images/${filename}`);
   };
 
-  // loading timeout trigger
+  // loading timeout trigger - dikurangi dari 1200ms ke 700ms untuk LCP lebih cepat
   useEffect(() => {
     const timer = setTimeout(() => {
       setIsLoading(false);
-    }, 1200);
+    }, 700);
     return () => clearTimeout(timer);
   }, []);
 
@@ -918,11 +1110,11 @@ export default function App() {
               transition={{ duration: 0.4, delay: 0.1 }}
               className="relative flex flex-col items-center gap-4 text-center p-6"
             >
-              {/* Logo insignia with golden ring accent */}
-              <div className="w-16 h-16 rounded-full bg-brand-brown text-brand-gold flex items-center justify-center font-display font-medium text-2xl border-2 border-brand-gold ring-8 ring-brand-brown/5 shadow-xl select-none relative overflow-hidden group">
-                <span className="relative z-10 font-bold">SF</span>
-                <div className="absolute inset-0 bg-brand-gold/10 -translate-x-full group-hover:translate-x-full transition-transform duration-1000" />
-              </div>
+          {/* Logo insignia with golden ring accent */}
+          <div className="w-16 h-16 rounded-full bg-brand-brown text-brand-gold flex items-center justify-center font-display font-medium text-2xl border-2 border-brand-gold ring-8 ring-brand-brown/5 shadow-xl select-none relative overflow-hidden group">
+                 <span className="relative z-10 font-bold">SF</span>
+                 <div className="absolute inset-0 bg-brand-gold/10 -translate-x-full group-hover:translate-x-full transition-transform duration-1000" />
+               </div>
               <span className="font-mono text-[9px] uppercase tracking-[0.25em] text-brand-brown/50 font-bold block">
                 Crafting Experiences &middot; Saniy Faza Fadhilah
               </span>
@@ -960,8 +1152,7 @@ export default function App() {
             aria-label="Saniy Faza Home"
           >
             <div className="w-10 h-10 rounded-full bg-brand-brown border border-brand-brown/15 transition-transform duration-300 group-hover:scale-105 overflow-hidden flex items-center justify-center">
-              <img 
-                src={saniyAvatar1} 
+              <img loading="lazy" decoding="async" src={saniyAvatar1} 
                 alt="Saniy Faza" 
                 className="w-full h-full object-cover" 
                 referrerPolicy="no-referrer"
@@ -1256,8 +1447,11 @@ export default function App() {
                 {/* 1. Main Portrait Frame with thin border & elegant drop shadow */}
                 <div className="absolute inset-0 bg-[#FEFBF4] dark:bg-zinc-900 border border-brand-brown/10 dark:border-zinc-800/60 rounded-2xl shadow-[0_20px_50px_rgba(53,34,20,0.12)] dark:shadow-[0_20px_50px_rgba(0,0,0,0.45)] overflow-hidden transition-all duration-500 group-hover:shadow-[0_25px_60px_rgba(53,34,20,0.16)] group-hover:scale-[1.01]">
                   
-                  {/* Photo itself as the absolute source reference with pristine sharpness and bright studio lighting */}
-                  <img 
+                  {/* Photo itself — LCP element: eager load + high priority agar muncul cepat */}
+                  <img
+                    loading="eager"
+                    fetchPriority="high"
+                    decoding="sync"
                     src={saniyAvatar1} 
                     alt="Saniy Faza Fadhilah" 
                     className="w-full h-full object-cover select-none object-top transition-transform duration-700 ease-out group-hover:scale-104"
@@ -1435,8 +1629,7 @@ export default function App() {
                       
                       {/* Premium rounded logo box */}
                       <div className="w-14 h-14 md:w-16 md:h-16 rounded-2xl bg-white dark:bg-white border border-brand-brown/10 dark:border-zinc-200 shadow-sm flex items-center justify-center shrink-0 overflow-hidden select-none transition-all duration-300 group-hover:shadow-md group-hover:scale-105" title={exp.company}>
-                        <img 
-                          src={resolveStickerImage(exp.logoUrl)} 
+                        <img loading="lazy" decoding="async" src={resolveStickerImage(exp.logoUrl)} 
                           alt={`${exp.company} Logo`}
                           className="object-contain w-full h-full p-2 select-none"
                           draggable="false"
@@ -1495,8 +1688,7 @@ export default function App() {
 
                         {/* Modern Rounded Box for University Logo */}
                         <div className="w-16 h-16 rounded-xl bg-white dark:bg-white border border-brand-brown/10 dark:border-zinc-200 shadow-sm flex items-center justify-center shrink-0 self-start sm:self-center overflow-hidden p-2">
-                          <img 
-                            src={resolveStickerImage(edu.logoUrl)} 
+                          <img loading="lazy" decoding="async" src={resolveStickerImage(edu.logoUrl)} 
                             alt={`${edu.institution} Logo`}
                             className="object-contain w-full h-full select-none"
                             draggable="false"
@@ -1787,8 +1979,7 @@ export default function App() {
                 >
                   {/* Container Image aspect-[4/3] object-cover */}
                   <div className="aspect-[4/3] w-full rounded-2xl overflow-hidden border border-brand-brown/5 dark:border-zinc-800 relative bg-brand-cream-light/30">
-                    <img
-                      src={resolveStickerImage(cert.imageUrl)}
+                    <img loading="lazy" decoding="async" src={resolveStickerImage(cert.imageUrl)}
                       alt={cert.title}
                       className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                       draggable="false"
@@ -1979,155 +2170,17 @@ export default function App() {
 
                 </div>
 
-                {/* Right Side Visual Showcase Collage (55% size allocation in grid layout) */}
-                <div className="lg:col-span-6 flex items-center justify-center relative py-6">
-                  
-                  {/* Floating mascot character placeholder illustration */}
-                  <div className="absolute top-2 right-4 bg-white border-2 border-brand-brown rounded-full px-3 py-1.5 text-xs font-mono font-bold text-brand-brown text-center shadow-md animate-bob hover:scale-110 hover:rotate-6 transition-all duration-300 z-20 flex items-center gap-2 select-none cursor-help">
-                    <img 
-                      src={wolbachiaMascot} 
-                      alt="Woli Mascot" 
-                      className="w-6 h-6 object-contain rounded-full shrink-0" 
-                      referrerPolicy="no-referrer"
-                    />
-                    <span>Woli Mascot</span>
-                  </div>
-
-                  {/* Magazine styled mock panels frame layout */}
-                  <div className="w-full bg-[#D8F0F7] rounded-[2rem] border border-[#9DDBF2] p-5 shadow-inner grid grid-cols-2 gap-4">
-                    
-                    {/* Panel 1: Main Storyboard / Video Player Card with Woli Brochure Background */}
-                    <div 
-                      onClick={() => setActiveVideoUrl("https://drive.google.com/file/d/1-5TsFPw2RAMpzu7O1M131ZB8W1PjR2Hl/view?usp=drive_link")}
-                      className="col-span-2 aspect-[16/9] rounded-2xl border border-brand-brown/15 relative overflow-hidden p-4 flex flex-col justify-between group/video cursor-pointer shadow-md hover:shadow-lg transition-all hover:scale-[1.01]"
-                    >
-                      {/* Background Image (Brosur.jpg / wolbachiaBrosur1) */}
-                      <img 
-                        src={wolbachiaBrosur1} 
-                        alt="Brosur Background" 
-                        className="absolute inset-0 w-full h-full object-cover z-0 transition-transform duration-500 group-hover/video:scale-105" 
-                        referrerPolicy="no-referrer"
-                      />
-                      
-                      {/* Dark overlay for text legibility */}
-                      <div className="absolute inset-0 bg-[#0C1E33]/45 z-[5] transition-colors duration-300 group-hover/video:bg-black/55" />
-
-                      <span className="font-mono text-[9px] text-[#AEE1F5] uppercase tracking-widest leading-none font-bold block z-10">
-                        ✦ Visual Asset 01: Character Campaign
-                      </span>
-                      
-                      {/* Artistic Background Thumbnail/Overlay with Play Button */}
-                      <div className="absolute inset-0 flex items-center justify-center z-10 pointer-events-none">
-                        <div className="w-12 h-12 rounded-full bg-[#F29913]/90 text-[#352214] flex items-center justify-center shadow-lg transform transition-all group-hover/video:scale-110 group-hover/video:bg-[#FF8A8A] group-hover/video:text-white pointer-events-auto">
-                          <Play className="w-5 h-5 fill-current ml-0.5" />
-                        </div>
-                      </div>
-
-                      {/* Content panel indicator text */}
-                      <div className="w-full text-center py-1 bg-black/45 backdrop-blur-sm rounded-lg border border-white/10 z-10 self-center">
-                        <span className="font-mono text-[9px] text-[#AEE1F5] uppercase font-bold tracking-wide">MAIN EXPLAINER MOTION GRAPHIC &bull; TAP TO WATCH</span>
-                      </div>
-
-                      <div className="flex items-center justify-between z-10">
-                        <span className="font-mono text-[9.5px] text-white/80 font-medium">High Definition Resolution</span>
-                        <span className="font-mono text-[9.5px] text-[#ffe082] font-semibold flex items-center gap-1">
-                          <span>Google Drive Player</span>
-                          <span>🎬</span>
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Panel 2: Social Media Feeds (Grid with real images) */}
-                    <div className="aspect-square bg-white rounded-xl border border-brand-brown/10 p-3 flex flex-col justify-between hover:border-brand-brown transition-all duration-300">
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono text-[8px] text-brand-orange uppercase font-bold tracking-wider leading-none">Instagram Carousel</span>
-                        <span className="font-mono text-[7px] text-brand-brown/40 block leading-none">12 Slides</span>
-                      </div>
-                      
-                      {/* Micro Grid (3x4) with real feed assets */}
-                      <div className="grid grid-cols-4 gap-1 my-1 overflow-hidden">
-                        {[
-                          woliFeed1, woliFeed2, woliFeed3, woliFeed4,
-                          woliFeed5, woliFeed6, woliFeed7, woliFeed8,
-                          woliFeed9, woliFeed10, woliFeed11, woliFeed12
-                        ].map((imgSrc, idx) => (
-                          <div 
-                            key={idx} 
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setZoomImage(imgSrc);
-                            }}
-                            className="aspect-square rounded bg-[#FAF6F0] overflow-hidden border border-brand-brown/5 hover:scale-110 transition-transform duration-200 cursor-zoom-in"
-                          >
-                            <img 
-                              src={imgSrc} 
-                              alt={`Feed ${idx + 1}`} 
-                              className="w-full h-full object-cover" 
-                              referrerPolicy="no-referrer"
-                            />
-                          </div>
-                        ))}
-                      </div>
-
-                      <span className="font-mono text-[7.5px] text-brand-brown/50 block leading-none text-left">
-                        Click image to zoom
-                      </span>
-                    </div>
-
-                    {/* Panel 3: Print leaflet assets */}
-                    <div className="aspect-square bg-white rounded-xl border border-brand-brown/10 p-3 flex flex-col justify-between hover:border-brand-brown transition-all duration-300">
-                      <span className="font-mono text-[8px] text-brand-gold uppercase font-bold tracking-wider leading-none">Print Leaflet</span>
-                      
-                      {/* Two Flat Leaflet Previews Side-by-Side */}
-                      <div className="grid grid-cols-2 gap-1.5 my-1.5 flex-1 relative min-h-0">
-                        {/* Left Panel: Inside / Leaflet 2 (Dampak) */}
-                        <div 
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setZoomImage(wolbachiaLeaflet2);
-                          }}
-                          className="relative rounded-lg overflow-hidden border border-brand-brown/10 bg-brand-cream/10 h-full flex items-center justify-center shadow-sm hover:scale-[1.04] duration-300 transition-all cursor-zoom-in group/leaf2"
-                        >
-                          <img 
-                            src={wolbachiaLeaflet2} 
-                            alt="Leaflet Inside Panel" 
-                            className="w-full h-full object-cover" 
-                            referrerPolicy="no-referrer"
-                          />
-                          <div className="absolute inset-x-0 bottom-0 bg-black/60 py-1 text-center opacity-0 group-hover/leaf2:opacity-100 transition-opacity duration-200">
-                            <span className="text-white text-[7px] font-mono uppercase tracking-wider">🔍 Inside</span>
-                          </div>
-                        </div>
-
-                        {/* Right Panel: Outside / Leaflet 1 (Si Kecil) */}
-                        <div 
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setZoomImage(wolbachiaLeaflet1);
-                          }}
-                          className="relative rounded-lg overflow-hidden border border-brand-brown/10 bg-brand-cream/10 h-full flex items-center justify-center shadow-sm hover:scale-[1.04] duration-300 transition-all cursor-zoom-in group/leaf1"
-                        >
-                          <img 
-                            src={wolbachiaLeaflet1} 
-                            alt="Leaflet Outside Panel" 
-                            className="w-full h-full object-cover" 
-                            referrerPolicy="no-referrer"
-                          />
-                          <div className="absolute inset-x-0 bottom-0 bg-black/60 py-1 text-center opacity-0 group-hover/leaf1:opacity-100 transition-opacity duration-200">
-                            <span className="text-white text-[7px] font-mono uppercase tracking-wider">🔍 Outside</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <span className="font-mono text-[8px] text-brand-brown/40 block leading-none">
-                        Tri-Fold Brochure (Outer &amp; Inner Panels)
-                      </span>
-                    </div>
-
-                  </div>
-
-                </div>
-
+                {/* Right Side Visual Showcase Collage - LAZY MOUNTED via IntersectionObserver */}
+                {/* Mencegah browser decode/paint 14+ gambar sekaligus saat page load */}
+                <WolbachiaFeaturedVisuals
+                  wolbachiaBrosur1={wolbachiaBrosur1}
+                  wolbachiaMascot={wolbachiaMascot}
+                  wolbachiaLeaflet1={wolbachiaLeaflet1}
+                  wolbachiaLeaflet2={wolbachiaLeaflet2}
+                  feedImages={[woliFeed1, woliFeed2, woliFeed3, woliFeed4, woliFeed5, woliFeed6, woliFeed7, woliFeed8, woliFeed9, woliFeed10, woliFeed11, woliFeed12]}
+                  setActiveVideoUrl={setActiveVideoUrl}
+                  setZoomImage={setZoomImage}
+                />
               </div>
 
               {/* BKG GOVERNMENT COLLABORATION CARD */}
@@ -2153,8 +2206,7 @@ export default function App() {
                       onClick={() => setZoomImage(jaluLogo)}
                       className="absolute left-4 top-8 w-[68%] aspect-square bg-[#3E2723] rounded-[2.5rem] border-4 border-[#FFD537]/30 shadow-2xl p-6 flex flex-col items-center justify-center select-none cursor-zoom-in transform -rotate-6 transition-all duration-500 ease-out hover:scale-[1.05] hover:rotate-[-2deg] active:scale-95 group-hover:shadow-[#3E2723]/30 z-10"
                     >
-                      <img 
-                        src={jaluLogo} 
+                      <img loading="lazy" decoding="async" src={jaluLogo} 
                         alt="Desain Jalu Main Logo" 
                         className="max-h-[85%] max-w-[85%] object-contain filter drop-shadow-[0_8px_16px_rgba(0,0,0,0.3)]"
                         referrerPolicy="no-referrer"
@@ -2169,8 +2221,7 @@ export default function App() {
                       onClick={() => setZoomImage(tumblerImg)}
                       className="absolute right-4 bottom-4 w-[54%] aspect-[3/4.2] bg-white dark:bg-zinc-900 rounded-[2rem] border-4 border-[#2E7D32]/20 dark:border-emerald-990/20 shadow-2xl overflow-hidden select-none cursor-zoom-in transform rotate-6 transition-all duration-500 ease-out hover:scale-[1.06] hover:rotate-[2deg] active:scale-95 z-20"
                     >
-                      <img 
-                        src={tumblerImg} 
+                      <img loading="lazy" decoding="async" src={tumblerImg} 
                         alt="New Tumbler Si JALUu Product" 
                         className="w-full h-full object-cover"
                         referrerPolicy="no-referrer"
@@ -2287,7 +2338,7 @@ export default function App() {
         {/* VISUAL JOURNEY SECTION (Galeri Momen) - Dipastikan berada SETELAH Featured dan SEBELUM Projects  */}
         <section 
           id="visual-journey" 
-          className="py-24 px-6 md:px-12 lg:px-24 border-b border-brand-brown/5 bg-brand-cream-light/35 relative overflow-hidden"
+          className="cv-auto py-24 px-6 md:px-12 lg:px-24 border-b border-brand-brown/5 bg-brand-cream-light/35 relative overflow-hidden"
           style={{ fontFamily: 'Poppins, sans-serif' }}
         >
           {/* Subtle Dot Grid background matching site style */}
@@ -2423,8 +2474,7 @@ export default function App() {
                       } ${offset === 0 ? 'shadow-[0_25px_50px_rgba(61,43,31,0.22)] ring-1 ring-brand-brown/10 cursor-zoom-in' : 'shadow-lg shadow-black/10 cursor-pointer'}`}
                     >
                       <div className="w-full h-full relative">
-                        <img
-                          src={resolveStickerImage(item.imageUrl)}
+                        <img loading="lazy" decoding="async" src={resolveStickerImage(item.imageUrl)}
                           alt={item.title}
                           className="w-full h-full object-cover select-none"
                           draggable="false"
@@ -2499,7 +2549,7 @@ export default function App() {
         {/* PROJECTS SECTION */}
         <section 
           id="projects" 
-          className="py-24 px-6 md:px-12 lg:px-24 border-b border-brand-brown/5 bg-brand-cream relative scroll-mt-20 overflow-hidden"
+          className="cv-auto py-24 px-6 md:px-12 lg:px-24 border-b border-brand-brown/5 bg-brand-cream relative scroll-mt-20 overflow-hidden"
         >
           {/* Decorative subtle visual grid background */}
           <div className="absolute inset-0 bg-[radial-gradient(var(--brown-dark)_1px,transparent_1px)] [background-size:32px_32px] opacity-[0.012] pointer-events-none" />
@@ -2598,92 +2648,79 @@ export default function App() {
                                 {project.category}
                               </span>
                               {project.id === 'ui-ux-project' ? (
-                                <img 
-                                  src={logoDerisPutih} 
+                                <img loading="lazy" decoding="async" src={logoDerisPutih} 
                                   alt="Deris Active Product Logo" 
                                   className="w-20 h-20 sm:w-24 sm:h-24 object-contain rounded-xl border border-[#2E5A88]/20 bg-black p-1 shadow-md transition-transform duration-300 hover:scale-[1.08]"
                                   referrerPolicy="no-referrer"
                                 />
                               ) : project.id === 'wolbachia-mosquito' ? (
-                                <img 
-                                  src={wolbachiaMascot} 
+                                <img loading="lazy" decoding="async" src={wolbachiaMascot} 
                                   alt="Maskot Wolbachia Mosquito" 
                                   className="w-20 h-20 sm:w-24 sm:h-24 object-contain rounded-xl border border-[#3574BB]/20 bg-white p-1 shadow-md transition-transform duration-300 hover:scale-[1.08]"
                                   referrerPolicy="no-referrer"
                                 />
                               ) : (project.id === 'bandung-kiwari' || project.id === 'bandung-kawasaki') ? (
-                                <img 
-                                  src={jaluLogo} 
+                                <img loading="lazy" decoding="async" src={jaluLogo} 
                                   alt="Logo Bandung Kawasaki" 
                                   className="w-20 h-20 sm:w-24 sm:h-24 object-contain rounded-xl border border-[#3E2723]/20 bg-white p-1 shadow-md transition-transform duration-300 hover:scale-[1.08]"
                                   referrerPolicy="no-referrer"
                                 />
                               ) : project.id === 'teras-cikapundung' ? (
-                                <img 
-                                  src={resolveLogoImage(project.logoUrl)} 
+                                <img loading="lazy" decoding="async" src={resolveLogoImage(project.logoUrl)} 
                                   alt="Logo Cikapundung" 
                                   className="w-20 h-20 sm:w-24 sm:h-24 object-contain rounded-xl border border-[#2E7D32]/20 bg-white p-1 shadow-md transition-all duration-300 hover:scale-[1.08] group-hover:scale-[1.12] group-hover:-translate-y-1"
                                   referrerPolicy="no-referrer"
                                 />
                               ) : project.id === 'deris-startup' ? (
-                                <img 
-                                  src={resolveLogoImage(project.logoUrl) || derisImg} 
+                                <img loading="lazy" decoding="async" src={resolveLogoImage(project.logoUrl) || derisImg} 
                                   alt="Logo Deris" 
                                   className="w-20 h-20 sm:w-24 sm:h-24 object-contain rounded-xl border border-[#FFD537]/30 bg-[#000000] p-2.5 shadow-md transition-all duration-300 hover:scale-[1.08] group-hover:scale-[1.12] group-hover:-translate-y-1"
                                   referrerPolicy="no-referrer"
                                 />
                               ) : project.id === 'seruni-vco' ? (
-                                <img 
-                                  src={resolveLogoImage(project.logoUrl)} 
+                                <img loading="lazy" decoding="async" src={resolveLogoImage(project.logoUrl)} 
                                   alt="Logo Seruni VCO" 
                                   className="w-20 h-20 sm:w-24 sm:h-24 object-contain rounded-xl border border-[#518F50]/20 bg-white p-2.5 shadow-md transition-all duration-300 hover:scale-[1.08] group-hover:scale-[1.12] group-hover:-translate-y-1"
                                   referrerPolicy="no-referrer"
                                 />
                               ) : project.id === 'mocca-friends' ? (
-                                <img 
-                                  src={resolveLogoImage(project.logoUrl)} 
+                                <img loading="lazy" decoding="async" src={resolveLogoImage(project.logoUrl)} 
                                   alt="Logo Mocca Friends" 
                                   className="w-20 h-20 sm:w-24 sm:h-24 object-contain rounded-xl border border-[#F05223]/25 bg-white p-1.5 shadow-md transition-all duration-300 hover:scale-[1.08] group-hover:scale-[1.12] group-hover:-translate-y-1"
                                   referrerPolicy="no-referrer"
                                 />
                               ) : project.id === 'putra-buluh' ? (
-                                <img 
-                                  src={resolveStickerImage(project.logoUrl)} 
+                                <img loading="lazy" decoding="async" src={resolveStickerImage(project.logoUrl)} 
                                   alt="Logo Putra Buluh" 
                                   className="w-20 h-20 sm:w-24 sm:h-24 object-contain rounded-xl border border-[#EF7D24]/25 bg-white p-1.5 shadow-md transition-all duration-300 hover:scale-[1.08] group-hover:scale-[1.12] group-hover:-translate-y-1 block"
                                   referrerPolicy="no-referrer"
                                 />
                               ) : project.id === 'smpn2-margahayu' ? (
-                                <img 
-                                  src={resolveStickerImage(project.logoUrl)} 
+                                <img loading="lazy" decoding="async" src={resolveStickerImage(project.logoUrl)} 
                                   alt="Logo SMPN 2 Margahayu" 
                                   className="w-20 h-20 sm:w-24 sm:h-24 object-contain rounded-xl border border-[#0661C4]/25 bg-white p-1.5 shadow-md transition-all duration-300 hover:scale-[1.08] group-hover:scale-[1.12] group-hover:-translate-y-1 block"
                                   referrerPolicy="no-referrer"
                                 />
                               ) : project.id === 'iket-sunda' ? (
-                                <img 
-                                  src={resolveStickerImage(project.logoUrl || '')} 
+                                <img loading="lazy" decoding="async" src={resolveStickerImage(project.logoUrl || '')} 
                                   alt="Box Packaging Iket Sunda" 
                                   className="w-20 h-20 sm:w-24 sm:h-24 object-contain rounded-xl border border-[#3574BB]/25 bg-white p-1.5 shadow-md transition-all duration-300 hover:scale-[1.08] group-hover:scale-[1.12] group-hover:-translate-y-1 block"
                                   referrerPolicy="no-referrer"
                                 />
                               ) : project.id === 'antaboga' ? (
-                                <img 
-                                  src={resolveStickerImage(project.logoUrl || '')} 
+                                <img loading="lazy" decoding="async" src={resolveStickerImage(project.logoUrl || '')} 
                                   alt="Logo Antaboga" 
                                   className="w-20 h-20 sm:w-24 sm:h-24 object-contain rounded-xl border border-[#CC7878]/25 bg-white p-1.5 shadow-md transition-all duration-300 hover:scale-[1.08] group-hover:scale-[1.12] group-hover:-translate-y-1 block"
                                   referrerPolicy="no-referrer"
                                 />
                               ) : project.id === 'poster-collection' ? (
-                                <img 
-                                  src={resolveStickerImage(project.logoUrl || '')} 
+                                <img loading="lazy" decoding="async" src={resolveStickerImage(project.logoUrl || '')} 
                                   alt="Koleksi Poster Kontemporer" 
                                   className="w-24 h-36 object-cover rounded-xl border border-[#6B4226]/25 bg-white p-1 shadow-md transition-all duration-300 hover:scale-[1.08] group-hover:scale-[1.12] group-hover:-translate-y-1 block"
                                   referrerPolicy="no-referrer"
                                 />
                               ) : project.id === 'sticker-pack-merch' ? (
-                                <img 
-                                  src={resolveStickerImage(project.logoUrl || '')} 
+                                <img loading="lazy" decoding="async" src={resolveStickerImage(project.logoUrl || '')} 
                                   alt="Sticker Pack Merchandising" 
                                   className="w-24 h-24 sm:w-28 sm:h-28 object-contain rounded-xl border border-[#E07A5F]/25 bg-white p-1.5 shadow-md transition-all duration-300 hover:scale-[1.08] group-hover:scale-[1.12] group-hover:-translate-y-1 block"
                                   referrerPolicy="no-referrer"
@@ -2759,8 +2796,7 @@ export default function App() {
                             {project.featuredImage ? (
                               /* KASUS WOLBACHIA: Single visual panel besar */
                               <div className="w-full h-full relative rounded-xl overflow-hidden shadow-sm">
-                                <img
-                                  src={resolveStickerImage(project.featuredImage)}
+                                <img loading="lazy" decoding="async" src={resolveStickerImage(project.featuredImage)}
                                   alt={project.title}
                                   className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.05] rounded-xl"
                                   referrerPolicy="no-referrer"
@@ -2776,8 +2812,7 @@ export default function App() {
                               <div className="relative w-full flex flex-col gap-3 py-1 select-none">
                                 {/* Foto Pertama */}
                                 <div className="w-full aspect-[4/3] rounded-xl overflow-hidden border-[3px] border-white bg-white shadow-md transition-all duration-300 ease-out group-hover:scale-[1.02] group-hover:shadow-lg">
-                                  <img 
-                                    src={resolveStickerImage(project.previewThumbnails[0])} 
+                                  <img loading="lazy" decoding="async" src={resolveStickerImage(project.previewThumbnails[0])} 
                                     alt="Dokumentasi Implementasi 1" 
                                     className="w-full h-full object-cover"
                                     referrerPolicy="no-referrer"
@@ -2785,8 +2820,7 @@ export default function App() {
                                 </div>
                                 {/* Foto Kedua */}
                                 <div className="w-full aspect-[4/3] rounded-xl overflow-hidden border-[3px] border-white bg-white shadow-md transition-all duration-300 ease-out group-hover:scale-[1.02] group-hover:shadow-lg">
-                                  <img 
-                                    src={resolveStickerImage(project.previewThumbnails[1])} 
+                                  <img loading="lazy" decoding="async" src={resolveStickerImage(project.previewThumbnails[1])} 
                                     alt="Dokumentasi Implementasi 2" 
                                     className="w-full h-full object-cover"
                                     referrerPolicy="no-referrer"
@@ -2816,7 +2850,7 @@ export default function App() {
         {/* ABOUT & DESIGNER INTUITION SECTION */}
         <section 
           id="about" 
-          className="py-24 px-6 md:px-12 lg:px-24 border-b border-brand-brown/5 bg-brand-cream-dark/60 dark:bg-zinc-900/40 relative scroll-mt-20 overflow-hidden"
+          className="cv-auto py-24 px-6 md:px-12 lg:px-24 border-b border-brand-brown/5 bg-brand-cream-dark/60 dark:bg-zinc-900/40 relative scroll-mt-20 overflow-hidden"
         >
           {/* Subtle Dynamic grid backgrounds */}
           <div className="absolute inset-x-0 bottom-0 top-[60%] bg-[linear-gradient(rgba(61,43,31,0.015)_1px,transparent_1px)] bg-[size:48px_48px] pointer-events-none -z-10" />
@@ -2851,8 +2885,7 @@ export default function App() {
 
                 {/* Inner Saniy Avatar container with ultra-thin border & elegant drop shadow matching hero style */}
                 <div className="absolute inset-0 bg-[#FEFBF4] dark:bg-zinc-900 border border-brand-brown/10 dark:border-zinc-800/60 rounded-2xl shadow-[0_20px_50px_rgba(53,34,20,0.12)] dark:shadow-[0_20px_50px_rgba(0,0,0,0.45)] overflow-hidden transition-all duration-500 group-hover:shadow-[0_25px_60px_rgba(53,34,20,0.16)] group-hover:scale-[1.01]">
-                  <img 
-                    src={saniyAvatar2} 
+                  <img loading="lazy" decoding="async" src={saniyAvatar2} 
                     alt="Saniy Faza Fadhilah Profile Portrait" 
                     className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-104"
                     referrerPolicy="no-referrer"
@@ -2970,7 +3003,7 @@ export default function App() {
         {/* CONTACT SECTION */}
         <section 
           id="contact" 
-          className="py-24 px-6 md:px-12 lg:px-24 bg-gradient-to-br from-[#3D2B1F] to-[#6B4226] text-[#FAF6F0] relative overflow-hidden scroll-mt-20"
+          className="cv-auto py-24 px-6 md:px-12 lg:px-24 bg-gradient-to-br from-[#3D2B1F] to-[#6B4226] text-[#FAF6F0] relative overflow-hidden scroll-mt-20"
         >
           {/* Subtle warm decorative background light source */}
           <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[500px] bg-brand-gold/10 rounded-full blur-3xl pointer-events-none" />
@@ -3229,7 +3262,7 @@ export default function App() {
                     
                     {/* Flowing decorative background with the brand Logo Deris Putih.png as watermark */}
                     <div className="absolute top-4 right-4 w-28 h-28 select-none pointer-events-none animate-bob">
-                      <img src={logoDerisPutih} alt="Watermark" className="w-full h-full object-contain rounded-2xl" referrerPolicy="no-referrer" />
+                      <img loading="lazy" decoding="async" src={logoDerisPutih} alt="Watermark" className="w-full h-full object-contain rounded-2xl" referrerPolicy="no-referrer" />
                     </div>
 
                     <div className="space-y-2 relative z-10 text-left">
@@ -3287,8 +3320,7 @@ export default function App() {
 
                     <div className="bg-brand-cream-dark/20 rounded-3xl border border-brand-brown/15 p-4 md:p-6 shadow-sm overflow-hidden group/flow relative">
                       <div className="relative overflow-hidden rounded-2xl border border-brand-brown/10 bg-white shadow-inner max-h-[350px] md:max-h-[450px] flex items-center justify-center">
-                        <img 
-                          src={flowchartImg} 
+                        <img loading="lazy" decoding="async" src={flowchartImg} 
                           alt="System Flowchart" 
                           className="max-w-full max-h-[350px] md:max-h-[450px] object-contain transition-transform duration-500 group-hover/flow:scale-[1.01]"
                           referrerPolicy="no-referrer"
@@ -3330,8 +3362,7 @@ export default function App() {
 
                     <div className="bg-brand-cream-dark/20 rounded-3xl border border-brand-brown/15 p-4 md:p-6 shadow-sm overflow-hidden group/wire relative">
                       <div className="relative overflow-hidden rounded-2xl border border-brand-brown/10 bg-white shadow-inner max-h-[380px] md:max-h-[480px] flex items-center justify-center">
-                        <img 
-                          src={wireframeImg} 
+                        <img loading="lazy" decoding="async" src={wireframeImg} 
                           alt="Wireframe Showcase" 
                           className="max-w-full max-h-[380px] md:max-h-[480px] object-contain transition-transform duration-500 group-hover/wire:scale-[1.01]"
                           referrerPolicy="no-referrer"
@@ -3348,7 +3379,7 @@ export default function App() {
 
                       <div className="mt-4 p-4 bg-white dark:bg-zinc-900 rounded-2xl border border-brand-brown/10 dark:border-zinc-800 shadow-sm flex gap-3.5 items-start">
                         <div className="p-1 rounded-xl bg-black text-[#2E5A88] shrink-0 border border-[#2E5A88]/20">
-                          <img src={logoDerisPutih} alt="ICON" className="w-12 h-12 object-contain rounded" referrerPolicy="no-referrer" />
+                          <img loading="lazy" decoding="async" src={logoDerisPutih} alt="ICON" className="w-12 h-12 object-contain rounded" referrerPolicy="no-referrer" />
                         </div>
                         <div className="space-y-1 text-xs">
                           <span className="font-semibold text-brand-brown dark:text-zinc-100 block text-left">Intuitive Wireframe System (Verified Deris.jpg)</span>
@@ -3417,8 +3448,7 @@ export default function App() {
                     <div className="rounded-3xl p-6 md:p-8 bg-gradient-to-br from-brand-brown/3 via-brand-cream/80 to-brand-brown/8 border border-brand-brown/10 flex flex-col items-center justify-center min-h-[260px] shadow-sm relative overflow-hidden group">
                       <div className="absolute inset-0 bg-brand-brown/3 opacity-30 pointer-events-none" />
                       <div className="relative z-10 w-44 h-44 bg-brand-offwhite rounded-2xl p-4 shadow-xl border border-brand-brown/10 dark:border-zinc-800 flex items-center justify-center overflow-hidden transition-transform duration-500 group-hover:scale-[1.03]">
-                        <img 
-                          src={resolveLogoImage(selectedProject.logoUrl)} 
+                        <img loading="lazy" decoding="async" src={resolveLogoImage(selectedProject.logoUrl)} 
                           alt="Bandung Kawasaki Logo" 
                           className="max-w-full max-h-full object-contain transition-transform duration-350"
                           referrerPolicy="no-referrer"
@@ -3507,8 +3537,7 @@ export default function App() {
 
                           {/* Thumbnail Image display area */}
                           <div className="relative w-full flex-grow bg-brand-cream dark:bg-zinc-950 flex items-center justify-center p-3 select-none overflow-hidden">
-                            <img 
-                              src={pdfThumbnail} 
+                            <img loading="lazy" decoding="async" src={pdfThumbnail} 
                               alt="Si Jalu Illustrated Book Cover" 
                               className="w-full h-full object-contain drop-shadow-md transition-transform duration-500 group-hover:scale-[1.015]"
                               referrerPolicy="no-referrer"
@@ -3581,8 +3610,7 @@ export default function App() {
                             className="group bg-brand-cream-dark/10 dark:bg-zinc-900/40 border border-brand-brown/10 p-2 rounded-2xl flex flex-col justify-between transition-all duration-300 hover:shadow-md hover:border-brand-brown cursor-zoom-in"
                           >
                             <div className="relative overflow-hidden rounded-xl bg-white dark:bg-zinc-900 aspect-[3/4] flex items-center justify-center p-1 border border-brand-brown/5">
-                              <img 
-                                src={item.img} 
+                              <img loading="lazy" decoding="async" src={item.img} 
                                 alt={item.title} 
                                 className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                                 referrerPolicy="no-referrer"
@@ -3632,8 +3660,7 @@ export default function App() {
                         className="group/video relative aspect-[16/9] w-full bg-gradient-to-br from-[#2D1B18] to-[#4E3625] rounded-2xl overflow-hidden border border-brand-brown/25 shadow-md cursor-pointer hover:shadow-lg transition-all duration-300"
                       >
                         {/* Inner preview decorative image */}
-                        <img 
-                          src={img8160 || jaluLogo} 
+                        <img loading="lazy" decoding="async" src={img8160 || jaluLogo} 
                           alt="Video IPAL Poster Preview" 
                           className="w-full h-full object-cover filter brightness-[0.35] transition-transform duration-500 group-hover/video:scale-[1.03]"
                         />
@@ -3702,8 +3729,7 @@ export default function App() {
                             Official Eco-Friendly Tumbler
                           </div>
 
-                          <img 
-                            src={resolveFeaturedProduct(selectedProject.featuredProduct)}
+                          <img loading="lazy" decoding="async" src={resolveFeaturedProduct(selectedProject.featuredProduct)}
                             alt="Premium Tumbler Design"
                             className="max-h-full max-w-full object-contain filter drop-shadow-md"
                             referrerPolicy="no-referrer"
@@ -3823,8 +3849,7 @@ export default function App() {
                                 >
                                   {/* Glossy Overlay Highlight Effect */}
                                   <div className="absolute inset-0 bg-gradient-to-tr from-transparent via-white/5 to-white/20 pointer-events-none" />
-                                  <img 
-                                    src={resolvedImg} 
+                                  <img loading="lazy" decoding="async" src={resolvedImg} 
                                     alt={stickerName}
                                     className="max-w-full max-h-full object-contain filter contrast-[1.02]"
                                     referrerPolicy="no-referrer"
@@ -3903,8 +3928,7 @@ export default function App() {
                     <div className="rounded-3xl p-6 md:p-8 bg-gradient-to-br from-brand-brown/3 via-brand-cream/80 to-brand-brown/8 border border-brand-brown/10 flex flex-col items-center justify-center min-h-[260px] shadow-sm relative overflow-hidden group">
                       <div className="absolute inset-0 bg-brand-brown/3 opacity-30 pointer-events-none" />
                       <div className="relative z-10 w-44 h-44 bg-brand-offwhite rounded-2xl p-4 shadow-xl border border-brand-brown/10 dark:border-zinc-800 flex items-center justify-center overflow-hidden transition-transform duration-500 group-hover:scale-[1.03]">
-                        <img 
-                          src={resolveLogoImage(selectedProject.logoUrl)} 
+                        <img loading="lazy" decoding="async" src={resolveLogoImage(selectedProject.logoUrl)} 
                           alt="Bandung Kawasaki Logo" 
                           className="max-w-full max-h-full object-contain transition-transform duration-350"
                           referrerPolicy="no-referrer"
@@ -3981,8 +4005,7 @@ export default function App() {
                           onClick={() => setZoomImage(resolveBookPreview(selectedProject.bookPreview))}
                           className="relative overflow-hidden rounded-2xl border border-brand-brown/10 dark:border-zinc-800 bg-white dark:bg-zinc-950 aspect-[3/4] flex items-center justify-center p-2 cursor-zoom-in group shadow-sm hover:shadow transition-shadow"
                         >
-                          <img 
-                            src={resolveBookPreview(selectedProject.bookPreview)} 
+                          <img loading="lazy" decoding="async" src={resolveBookPreview(selectedProject.bookPreview)} 
                             alt="Book Cover Mockup" 
                             className="max-h-full max-w-full object-contain rounded transition-transform duration-500 group-hover:scale-102"
                             referrerPolicy="no-referrer"
@@ -4022,8 +4045,7 @@ export default function App() {
                           className="group/video relative aspect-[16/9] w-full bg-gradient-to-br from-[#5C2E16] to-[#A0522D] rounded-2xl overflow-hidden border border-brand-brown/15 dark:border-zinc-700 shadow-md cursor-pointer hover:shadow-lg transition-all duration-300"
                         >
                           {/* Inner preview graphic represented by book cover */}
-                          <img 
-                            src={resolveBookPreview(selectedProject.bookPreview)} 
+                          <img loading="lazy" decoding="async" src={resolveBookPreview(selectedProject.bookPreview)} 
                             alt="Video Thumbnail" 
                             className="w-full h-full object-cover filter brightness-[0.4] transition-transform duration-500 group-hover/video:scale-105"
                           />
@@ -4078,8 +4100,7 @@ export default function App() {
                           className="group bg-brand-cream-dark/10 border border-brand-brown/10 p-2.5 rounded-2xl flex flex-col justify-between transition-all duration-300 hover:shadow-md hover:border-[#A0522D] cursor-zoom-in"
                         >
                           <div className="relative overflow-hidden rounded-xl bg-white aspect-[3/4] flex items-center justify-center p-1 border border-brand-brown/5">
-                            <img 
-                              src={item.img} 
+                            <img loading="lazy" decoding="async" src={item.img} 
                               alt={item.title} 
                               className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                               referrerPolicy="no-referrer"
@@ -4131,8 +4152,7 @@ export default function App() {
                             onClick={() => setZoomImage(merchNotebookRing)} 
                             className="relative overflow-hidden rounded-2xl border border-brand-brown/10 dark:border-zinc-800 bg-white dark:bg-zinc-950 aspect-[4/3] flex items-center justify-center p-3 cursor-zoom-in group shadow-sm hover:shadow transition-shadow"
                           >
-                            <img 
-                              src={merchNotebookRing}
+                            <img loading="lazy" decoding="async" src={merchNotebookRing}
                               alt="Notebook Ring Mockup" 
                               className="max-h-full max-w-full object-contain rounded-lg transition-transform duration-500 group-hover:scale-102"
                               referrerPolicy="no-referrer"
@@ -4160,8 +4180,7 @@ export default function App() {
                               onClick={() => setZoomImage(merchBuku1Depan)}
                               className="group relative overflow-hidden rounded-xl border border-brand-brown/10 dark:border-zinc-800 bg-white dark:bg-zinc-950 aspect-[3/4] flex items-center justify-center p-1.5 cursor-zoom-in shadow-sm"
                             >
-                              <img 
-                                src={merchBuku1Depan} 
+                              <img loading="lazy" decoding="async" src={merchBuku1Depan} 
                                 alt="Buku 1 Depan" 
                                 className="max-h-full max-w-full object-cover rounded shadow-xs transition-transform duration-500 group-hover:scale-105"
                                 referrerPolicy="no-referrer"
@@ -4176,8 +4195,7 @@ export default function App() {
                               onClick={() => setZoomImage(merchBuku1Belakang)}
                               className="group relative overflow-hidden rounded-xl border border-brand-brown/10 dark:border-zinc-800 bg-white dark:bg-zinc-950 aspect-[3/4] flex items-center justify-center p-1.5 cursor-zoom-in shadow-sm"
                             >
-                              <img 
-                                src={merchBuku1Belakang}
+                              <img loading="lazy" decoding="async" src={merchBuku1Belakang}
                                 alt="Buku 1 Belakang" 
                                 className="max-h-full max-w-full object-cover rounded shadow-xs transition-transform duration-500 group-hover:scale-105"
                                 referrerPolicy="no-referrer"
@@ -4208,8 +4226,7 @@ export default function App() {
                               className="group bg-white dark:bg-zinc-900 border border-brand-brown/10 dark:border-zinc-800 p-2.5 rounded-2xl flex flex-col justify-between hover:border-brand-brown dark:hover:border-zinc-500 hover:shadow-sm cursor-zoom-in transition-all duration-300"
                             >
                               <div className="relative overflow-hidden rounded-xl bg-[#FAF6F0] dark:bg-zinc-950 aspect-[1/1] flex items-center justify-center p-1 border border-brand-brown/5">
-                                <img 
-                                  src={item.img}
+                                <img loading="lazy" decoding="async" src={item.img}
                                   alt={item.name} 
                                   className="max-h-full max-w-full object-cover rounded transition-transform duration-500 group-hover:scale-[1.04]"
                                   referrerPolicy="no-referrer"
@@ -4307,8 +4324,7 @@ export default function App() {
                     {/* Centered Large Mascot Container */}
                     <div className="relative z-10 flex flex-col items-center justify-center mb-5 mt-2">
                       <div className="w-32 h-32 md:w-36 md:h-36 bg-white/95 rounded-full p-2.5 shadow-2xl border-4 border-white/20 flex justify-center items-center overflow-hidden transition-all duration-300 hover:scale-105">
-                        <img 
-                          src={resolveLogoImage(selectedProject.logoUrl)} 
+                        <img loading="lazy" decoding="async" src={resolveLogoImage(selectedProject.logoUrl)} 
                           alt="Maskot Wolbachia Mosquito" 
                           className="w-full h-full object-contain rounded-full"
                           referrerPolicy="no-referrer"
@@ -4389,8 +4405,7 @@ export default function App() {
                       {/* 1. Banner Utama Kampanye */}
                       <div className="bg-brand-cream-dark/20 dark:bg-zinc-900/40 rounded-3xl border border-brand-brown/15 dark:border-zinc-805 p-4 shadow-sm overflow-hidden group/img relative flex flex-col justify-between">
                         <div className="relative overflow-hidden rounded-2xl border border-brand-brown/10 dark:border-zinc-800 bg-white dark:bg-zinc-950 aspect-[3/4] flex items-center justify-center">
-                          <img 
-                            src={wolbachiaBanner1} 
+                          <img loading="lazy" decoding="async" src={wolbachiaBanner1} 
                             alt="Campaign Main Banner" 
                             className="w-full h-full object-cover transition-transform duration-500 group-hover/img:scale-[1.03]"
                             referrerPolicy="no-referrer"
@@ -4413,8 +4428,7 @@ export default function App() {
                       {/* 2. Banner Pendukung Informasi */}
                       <div className="bg-brand-cream-dark/20 dark:bg-zinc-900/40 rounded-3xl border border-brand-brown/15 dark:border-zinc-805 p-4 shadow-sm overflow-hidden group/img relative flex flex-col justify-between">
                         <div className="relative overflow-hidden rounded-2xl border border-brand-brown/10 dark:border-zinc-800 bg-white dark:bg-zinc-950 aspect-[3/4] flex items-center justify-center">
-                          <img 
-                            src={wolbachiaBanner2} 
+                          <img loading="lazy" decoding="async" src={wolbachiaBanner2} 
                             alt="Campaign Supporting Banner" 
                             className="w-full h-full object-cover transition-transform duration-500 group-hover/img:scale-[1.03]"
                             referrerPolicy="no-referrer"
@@ -4437,8 +4451,7 @@ export default function App() {
                       {/* 3. Infografis Struktur Nyamuk */}
                       <div className="bg-brand-cream-dark/20 dark:bg-zinc-900/40 rounded-3xl border border-brand-brown/15 dark:border-zinc-805 p-4 shadow-sm overflow-hidden group/img relative flex flex-col justify-between">
                         <div className="relative overflow-hidden rounded-2xl border border-brand-brown/10 dark:border-zinc-800 bg-white dark:bg-zinc-950 aspect-[3/4] flex items-center justify-center">
-                          <img 
-                            src={wolbachiaInfo1} 
+                          <img loading="lazy" decoding="async" src={wolbachiaInfo1} 
                             alt="Wolbachia Mosquito Structure" 
                             className="w-full h-full object-cover transition-transform duration-500 group-hover/img:scale-[1.03]"
                             referrerPolicy="no-referrer"
@@ -4461,8 +4474,7 @@ export default function App() {
                       {/* 4. Infografis Alur & Mitigasi */}
                       <div className="bg-brand-cream-dark/20 dark:bg-zinc-900/40 rounded-3xl border border-brand-brown/15 dark:border-zinc-805 p-4 shadow-sm overflow-hidden group/img relative flex flex-col justify-between">
                         <div className="relative overflow-hidden rounded-2xl border border-brand-brown/10 dark:border-zinc-800 bg-white dark:bg-zinc-950 aspect-[3/4] flex items-center justify-center">
-                          <img 
-                            src={wolbachiaInfo2} 
+                          <img loading="lazy" decoding="async" src={wolbachiaInfo2} 
                             alt="Wolbachia Mosquito Explainer" 
                             className="w-full h-full object-cover transition-transform duration-500 group-hover/img:scale-[1.03]"
                             referrerPolicy="no-referrer"
@@ -4573,8 +4585,7 @@ export default function App() {
                                   className="relative aspect-square overflow-hidden bg-white dark:bg-zinc-900 shadow-sm border border-gray-100 dark:border-zinc-805 group/feed cursor-zoom-in group rounded-lg md:rounded-2xl transition-all duration-300 hover:shadow-md"
                                 >
                                   {/* Real loaded image */}
-                                  <img 
-                                    src={resolvedImg} 
+                                  <img loading="lazy" decoding="async" src={resolvedImg} 
                                     alt={`Instagram Feed {@woli.jawara} Post ${index + 1}`}
                                     className="w-full h-full object-cover transition-transform duration-500 group-hover/feed:scale-[1.05]"
                                     referrerPolicy="no-referrer"
@@ -4653,8 +4664,7 @@ export default function App() {
                           className="group bg-brand-cream-dark/15 dark:bg-zinc-900/40 border border-brand-brown/10 dark:border-zinc-800 p-3.5 rounded-2xl flex flex-col justify-between transition-all duration-300 hover:shadow-md hover:border-[#3574BB] dark:hover:border-blue-400 cursor-zoom-in"
                         >
                           <div className="relative overflow-hidden rounded-xl border border-brand-brown/5 dark:border-zinc-800 bg-white dark:bg-zinc-950 aspect-square flex items-center justify-center p-2">
-                            <img 
-                              src={item.img} 
+                            <img loading="lazy" decoding="async" src={item.img} 
                               alt={item.name} 
                               className="max-h-full max-w-full object-contain transition-transform duration-500 group-hover:scale-105"
                               referrerPolicy="no-referrer"
@@ -4709,8 +4719,7 @@ export default function App() {
                           className="group bg-brand-cream-dark/15 dark:bg-zinc-900/40 border border-brand-brown/10 dark:border-zinc-800 p-4 rounded-3xl transition-all duration-300 hover:shadow-md hover:border-brand-orange flex flex-col justify-between cursor-zoom-in"
                         >
                           <div className="relative bg-white dark:bg-zinc-950 border-[6px] border-[#eae4dd] dark:border-zinc-800 shadow-md rounded-xl overflow-hidden aspect-[3/4] flex items-center justify-center p-1.5 transition-all duration-300 group-hover:-translate-y-1 group-hover:shadow-lg group-hover:border-[#e3dbc2]">
-                            <img 
-                              src={poster.img} 
+                            <img loading="lazy" decoding="async" src={poster.img} 
                               alt={poster.title} 
                               className="w-full h-full object-contain filter saturate-[0.98] group-hover:scale-102"
                               referrerPolicy="no-referrer"
@@ -4819,8 +4828,7 @@ export default function App() {
 
                       {/* Main Wayfinding Signpost (project.logoUrl) */}
                       <div className="relative z-10 transition-transform duration-500 group-hover:scale-[1.05] flex justify-center items-center h-full max-h-[380px]">
-                        <img 
-                          src={resolveLogoImage(selectedProject.logoUrl)} 
+                        <img loading="lazy" decoding="async" src={resolveLogoImage(selectedProject.logoUrl)} 
                           alt="Sistem Informasi Arah Tiang Penunjuk Teras Cikapundung"
                           className="h-full max-h-[360px] w-auto object-contain filter drop-shadow-[0_15px_30px_rgba(0,0,0,0.18)]"
                           referrerPolicy="no-referrer"
@@ -4870,8 +4878,7 @@ export default function App() {
                             className="group relative cursor-zoom-in bg-white dark:bg-zinc-900/60 p-3 sm:p-4 rounded-3xl border border-brand-brown/15 dark:border-zinc-805 shadow-lg overflow-hidden transition-all duration-300 hover:scale-[1.03] hover:shadow-xl hover:border-brand-brown/30 dark:hover:border-zinc-700 w-full max-w-xl"
                           >
                             <div className="aspect-[4/3] w-full rounded-2xl overflow-hidden bg-brand-cream-dark/20 dark:bg-zinc-950 flex items-center justify-center relative select-none">
-                              <img 
-                                src={resolvedImg} 
+                              <img loading="lazy" decoding="async" src={resolvedImg} 
                                 alt={label}
                                 className="max-w-full max-h-full object-contain filter contrast-[1.01]"
                                 referrerPolicy="no-referrer"
@@ -5023,8 +5030,7 @@ export default function App() {
                     {/* Right Column: Hero Corporate Logo visual */}
                     <div className="md:col-span-5 flex justify-center items-center h-full min-h-[200px] md:min-h-[260px] relative">
                       <div className="relative z-10 transition-transform duration-500 group-hover:scale-[1.05] flex justify-center items-center h-full max-h-[265px]">
-                        <img 
-                          src={resolveLogoImage(selectedProject.logoUrl) || derisImg} 
+                        <img loading="lazy" decoding="async" src={resolveLogoImage(selectedProject.logoUrl) || derisImg} 
                           alt="Logo Deris Startup Corporate"
                           className="h-full max-h-[240px] w-auto object-contain filter drop-shadow-[0_15px_30px_rgba(0,0,0,0.15)] bg-[#000000] p-6 rounded-3xl border border-[#FFD537]/30"
                           referrerPolicy="no-referrer"
@@ -5076,8 +5082,7 @@ export default function App() {
                             className="snap-align-start shrink-0 w-[240px] sm:w-[320px] group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-4 rounded-3xl border border-brand-brown/10 dark:border-zinc-800 shadow-md overflow-hidden transition-all duration-300 hover:scale-[1.02] hover:shadow-lg flex flex-col justify-between"
                           >
                             <div className={`aspect-[4/3] w-full rounded-2xl overflow-hidden flex items-center justify-center relative select-none p-4 transition-colors duration-300 ${isWhiteLogo ? 'bg-[#000000] border border-[#FFD537]/20' : 'bg-brand-cream-dark/15 dark:bg-zinc-950'}`}>
-                              <img 
-                                src={resolvedImg} 
+                              <img loading="lazy" decoding="async" src={resolvedImg} 
                                 alt={label}
                                 className="max-w-full max-h-full object-contain filter transition-all duration-500 group-hover:scale-105"
                                 referrerPolicy="no-referrer"
@@ -5162,8 +5167,7 @@ export default function App() {
                             className={`${colSpanClass} group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-4 rounded-2xl border border-brand-brown/10 dark:border-zinc-800 shadow-xl hover:shadow-2xl hover:-translate-y-2 hover:scale-[1.03] transition-all duration-300 flex flex-col justify-between overflow-hidden`}
                           >
                             <div className="aspect-[4/3] w-full rounded-xl overflow-hidden bg-[#FAF6F0] dark:bg-zinc-950 border border-brand-brown/5 dark:border-zinc-800 flex items-center justify-center p-3 relative select-none">
-                              <img 
-                                src={resolvedImg} 
+                              <img loading="lazy" decoding="async" src={resolvedImg} 
                                 alt={title}
                                 className="max-h-full max-w-full object-contain filter group-hover:scale-105 transition-transform duration-500 ease-out"
                                 referrerPolicy="no-referrer"
@@ -5332,8 +5336,7 @@ export default function App() {
                             className="group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-3 rounded-2xl border border-[#2E7D32]/10 dark:border-zinc-800 shadow-md overflow-hidden transition-all duration-300 hover:scale-[1.04] hover:shadow-lg flex flex-col justify-between"
                           >
                             <div className="aspect-square w-full rounded-xl overflow-hidden bg-[#F4FBF4] dark:bg-zinc-950 flex items-center justify-center relative select-none p-4 border border-zinc-800/10">
-                              <img 
-                                src={resolvedImg} 
+                              <img loading="lazy" decoding="async" src={resolvedImg} 
                                 alt={label}
                                 className="max-h-full max-w-full object-contain filter group-hover:scale-105 transition-transform duration-500"
                                 referrerPolicy="no-referrer"
@@ -5387,8 +5390,7 @@ export default function App() {
                             className="group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-3 sm:p-4 rounded-2xl border border-[#2E7D32]/10 dark:border-zinc-800 shadow-xl hover:shadow-2xl hover:-translate-y-2 hover:scale-[1.02] transition-all duration-300 flex flex-col justify-between overflow-hidden"
                           >
                             <div className="aspect-[4/3] w-full rounded-xl overflow-hidden bg-[#F7FBF7] dark:bg-zinc-950 border border-[#2E7D32]/5 dark:border-zinc-800 flex items-center justify-center p-2 relative select-none">
-                              <img 
-                                src={resolvedImg} 
+                              <img loading="lazy" decoding="async" src={resolvedImg} 
                                 alt={title}
                                 className="max-h-full max-w-full object-contain filter group-hover:scale-[1.04] transition-transform duration-500 ease-out"
                                 referrerPolicy="no-referrer"
@@ -5534,8 +5536,7 @@ export default function App() {
                             className="group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-4 rounded-2xl border border-[#F05223]/10 dark:border-zinc-800 shadow-md flex flex-col justify-between"
                           >
                             <div className="aspect-video w-full rounded-xl overflow-hidden bg-[#FFF9F6] dark:bg-zinc-950 flex items-center justify-center relative select-none p-4 border border-[#F05223]/5 dark:border-zinc-800">
-                              <img 
-                                src={resolvedImg} 
+                              <img loading="lazy" decoding="async" src={resolvedImg} 
                                 alt={label}
                                 className="max-h-full max-w-full object-contain filter group-hover:scale-105 transition-all duration-300"
                                 referrerPolicy="no-referrer"
@@ -5683,8 +5684,7 @@ export default function App() {
                             className={`group cursor-zoom-in ${char.bg} dark:bg-zinc-900/60 p-4 rounded-3xl border dark:border-zinc-800 shadow-md hover:shadow-xl hover:-translate-y-2 hover:scale-[1.05] transition-all duration-300 flex flex-col justify-between overflow-hidden`}
                           >
                             <div className="aspect-[4/5] w-full rounded-2xl overflow-hidden bg-white/50 dark:bg-zinc-950/80 flex items-center justify-center p-3 relative select-none">
-                              <img 
-                                src={resolvedImg} 
+                              <img loading="lazy" decoding="async" src={resolvedImg} 
                                 alt={char.name}
                                 className="max-h-full max-w-full object-contain filter group-hover:scale-110 transition-transform duration-500 ease-out"
                                 referrerPolicy="no-referrer"
@@ -5727,8 +5727,7 @@ export default function App() {
                               onClick={() => setZoomImage(resolved)}
                               className="w-14 h-14 rounded-xl bg-[#FFF9F6] dark:bg-zinc-950 border border-[#F05223]/10 dark:border-zinc-800 flex items-center justify-center p-2.5 cursor-zoom-in hover:scale-110 hover:-rotate-3 transition-transform duration-200 shadow-sm"
                             >
-                              <img 
-                                src={resolved} 
+                              <img loading="lazy" decoding="async" src={resolved} 
                                 alt={imgName} 
                                 className="max-w-full max-h-full object-contain"
                                 referrerPolicy="no-referrer"
@@ -5774,8 +5773,7 @@ export default function App() {
                               className="min-w-[180px] sm:min-w-[240px] max-w-[260px] snap-start shrink-0 group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-3 rounded-2xl border border-[#F05223]/10 dark:border-zinc-800 shadow-sm hover:shadow-lg transition-all duration-300"
                             >
                               <div className="aspect-[3/4] w-full bg-[#FFF9F6] dark:bg-zinc-950 rounded-xl overflow-hidden flex items-center justify-center relative select-none border border-black/5 dark:border-zinc-800">
-                                <img 
-                                  src={resolvedImg} 
+                                <img loading="lazy" decoding="async" src={resolvedImg} 
                                   alt={`Page ${idx + 1}`}
                                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                                   referrerPolicy="no-referrer"
@@ -5827,8 +5825,7 @@ export default function App() {
                           className="group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-4 rounded-3xl border border-[#F05223]/10 dark:border-zinc-800 shadow-lg hover:shadow-2xl transition-all duration-300"
                         >
                           <div className="aspect-[16/10] w-full rounded-2xl overflow-hidden bg-[#FFFBF9] dark:bg-zinc-950 flex items-center justify-center p-4 border border-[#F05223]/5 dark:border-zinc-800">
-                            <img 
-                              src={resolveStickerImage("/src/assets/images/boxx.png")} 
+                            <img loading="lazy" decoding="async" src={resolveStickerImage("/src/assets/images/boxx.png")} 
                               alt="Premium Boxset Packaging"
                               className="max-h-full max-w-full object-contain filter group-hover:scale-[1.03] transition-transform duration-500 ease-out"
                               referrerPolicy="no-referrer"
@@ -5847,8 +5844,7 @@ export default function App() {
                             className="group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-3 rounded-2xl border border-[#F05223]/10 dark:border-zinc-800 shadow-md hover:shadow-xl transition-all duration-300"
                           >
                             <div className="aspect-square w-full rounded-xl overflow-hidden bg-[#FFF9F6] dark:bg-zinc-950 flex items-center justify-center p-2 border border-black/5 dark:border-zinc-800">
-                              <img 
-                                src={resolveStickerImage("/src/assets/images/mocca friends.png")} 
+                              <img loading="lazy" decoding="async" src={resolveStickerImage("/src/assets/images/mocca friends.png")} 
                                 alt="Band Photo Collage"
                                 className="max-h-full max-w-full object-contain filter group-hover:scale-105 transition-transform duration-300"
                                 referrerPolicy="no-referrer"
@@ -5862,8 +5858,7 @@ export default function App() {
                             className="group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-3 rounded-2xl border border-[#F05223]/10 dark:border-zinc-800 shadow-md hover:shadow-xl transition-all duration-300"
                           >
                             <div className="aspect-square w-full rounded-xl overflow-hidden bg-white dark:bg-zinc-950 flex items-center justify-center p-2 border border-black/5 dark:border-zinc-800">
-                              <img 
-                                src={resolveStickerImage("/src/assets/images/MOCCA.png")} 
+                              <img loading="lazy" decoding="async" src={resolveStickerImage("/src/assets/images/MOCCA.png")} 
                                 alt="Band Emblem"
                                 className="max-h-full max-w-full object-contain filter group-hover:scale-105 transition-transform duration-300"
                                 referrerPolicy="no-referrer"
@@ -5881,8 +5876,7 @@ export default function App() {
                           className="group cursor-zoom-in bg-[#3F2E2C] text-white p-4 rounded-3xl border border-[#F05223]/20 shadow-lg hover:shadow-2xl transition-all duration-300 flex flex-col justify-between"
                         >
                           <div className="aspect-square w-full rounded-2xl overflow-hidden bg-white/5 flex items-center justify-center p-4 border border-white/10">
-                            <img 
-                              src={resolveStickerImage("/src/assets/images/CDa-01.png")} 
+                            <img loading="lazy" decoding="async" src={resolveStickerImage("/src/assets/images/CDa-01.png")} 
                               alt="Printed CD Digipack"
                               className="max-h-full max-w-full object-contain filter group-hover:rotate-12 transition-transform duration-700 ease-out animate-spin-slow"
                               referrerPolicy="no-referrer"
@@ -5900,8 +5894,7 @@ export default function App() {
                           className="group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-3.5 rounded-2xl border border-[#F05223]/10 dark:border-zinc-800 shadow-md hover:shadow-xl transition-all duration-300"
                         >
                           <div className="aspect-[4/3] w-full rounded-xl overflow-hidden bg-[#FFFBF9] dark:bg-zinc-950 flex items-center justify-center p-2 border border-black/5 dark:border-zinc-800">
-                            <img 
-                              src={resolveStickerImage("/src/assets/images/Ilustrasi cover-01.jpg")} 
+                            <img loading="lazy" decoding="async" src={resolveStickerImage("/src/assets/images/Ilustrasi cover-01.jpg")} 
                               alt="Digipack Panel Illustration"
                               className="max-h-full max-w-full object-contain filter group-hover:scale-105 transition-transform duration-300"
                               referrerPolicy="no-referrer"
@@ -5934,8 +5927,7 @@ export default function App() {
                         className="group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-4 rounded-3xl border border-[#F05223]/10 dark:border-zinc-800 shadow-md hover:shadow-xl hover:-translate-y-2 hover:scale-[1.02] transition-all duration-300 flex flex-col justify-between"
                       >
                         <div className="aspect-[3/4] w-full rounded-2xl overflow-hidden bg-[#FFF9F6] dark:bg-zinc-950 border border-black/5 dark:border-zinc-800 flex items-center justify-center p-4">
-                          <img 
-                            src={resolveStickerImage("/src/assets/images/Totebag-01.png")} 
+                          <img loading="lazy" decoding="async" src={resolveStickerImage("/src/assets/images/Totebag-01.png")} 
                             alt="Exclusive Totebag"
                             className="max-h-full max-w-full object-contain filter group-hover:scale-105 transition-transform duration-500 ease-out"
                             referrerPolicy="no-referrer"
@@ -5953,8 +5945,7 @@ export default function App() {
                         className="group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-4 rounded-3xl border border-[#F05223]/10 dark:border-zinc-800 shadow-md hover:shadow-xl hover:-translate-y-2 hover:scale-[1.02] transition-all duration-300 flex flex-col justify-between"
                       >
                         <div className="aspect-[3/4] w-full rounded-2xl overflow-hidden bg-[#FFF9F6] dark:bg-zinc-950 border border-black/5 dark:border-zinc-800 flex items-center justify-center p-4">
-                          <img 
-                            src={resolveStickerImage("/src/assets/images/POSTER_Artboard 2.jpg")} 
+                          <img loading="lazy" decoding="async" src={resolveStickerImage("/src/assets/images/POSTER_Artboard 2.jpg")} 
                             alt="Concert Poster 1"
                             className="max-h-full max-w-full object-contain filter group-hover:scale-105 transition-transform duration-500 ease-out"
                             referrerPolicy="no-referrer"
@@ -5972,8 +5963,7 @@ export default function App() {
                         className="group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-4 rounded-3xl border border-[#F05223]/10 dark:border-zinc-800 shadow-md hover:shadow-xl hover:-translate-y-2 hover:scale-[1.02] transition-all duration-300 flex flex-col justify-between"
                       >
                         <div className="aspect-[3/4] w-full rounded-2xl overflow-hidden bg-[#FFF9F6] dark:bg-zinc-950 border border-black/5 dark:border-zinc-800 flex items-center justify-center p-4">
-                          <img 
-                            src={resolveStickerImage("/src/assets/images/T-Shirt_Artboard 3.png")} 
+                          <img loading="lazy" decoding="async" src={resolveStickerImage("/src/assets/images/T-Shirt_Artboard 3.png")} 
                             alt="T-Shirt Design"
                             className="max-h-full max-w-full object-contain filter group-hover:scale-105 transition-transform duration-500 ease-out"
                             referrerPolicy="no-referrer"
@@ -5994,7 +5984,7 @@ export default function App() {
                         className="group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-3.5 rounded-2xl border border-[#F05223]/10 dark:border-zinc-800 shadow-sm flex items-center gap-3"
                       >
                         <div className="w-16 h-16 shrink-0 rounded-lg bg-[#FFF9F6] dark:bg-zinc-950 border border-[#F05223]/10 dark:border-zinc-800 flex items-center justify-center p-1.5 overflow-hidden">
-                          <img src={resolveStickerImage("/src/assets/images/T-Shirt_Artboard 4.png")} alt="T-Shirt Back View" className="max-h-full max-w-full object-contain" referrerPolicy="no-referrer"/>
+                          <img loading="lazy" decoding="async" src={resolveStickerImage("/src/assets/images/T-Shirt_Artboard 4.png")} alt="T-Shirt Back View" className="max-h-full max-w-full object-contain" referrerPolicy="no-referrer"/>
                         </div>
                         <div className="text-left font-sans">
                           <span className="font-semibold text-xs text-[#5C2A1E] dark:text-zinc-200 block">Retro Apparel Variant #2 (Back Profile)</span>
@@ -6007,7 +5997,7 @@ export default function App() {
                         className="group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-3.5 rounded-2xl border border-[#F05223]/10 dark:border-zinc-800 shadow-sm flex items-center gap-3"
                       >
                         <div className="w-16 h-16 shrink-0 rounded-lg bg-[#FFF9F6] dark:bg-zinc-950 border border-[#F05223]/10 dark:border-zinc-800 flex items-center justify-center p-1.5 overflow-hidden">
-                          <img src={resolveStickerImage("/src/assets/images/POSTER_Artboard 3.jpg")} alt="Concert Poster 2" className="max-h-full max-w-full object-contain" referrerPolicy="no-referrer"/>
+                          <img loading="lazy" decoding="async" src={resolveStickerImage("/src/assets/images/POSTER_Artboard 3.jpg")} alt="Concert Poster 2" className="max-h-full max-w-full object-contain" referrerPolicy="no-referrer"/>
                         </div>
                         <div className="text-left font-sans">
                           <span className="font-semibold text-xs text-[#5C2A1E] dark:text-zinc-200 block">Custom Concert Flyer Variant #2</span>
@@ -6147,8 +6137,7 @@ export default function App() {
                             className="bg-white dark:bg-zinc-900/60 p-4 rounded-2xl border border-[#EF7D24]/15 dark:border-zinc-800 shadow-sm hover:shadow-xl hover:-translate-y-2 group cursor-zoom-in transition-all duration-300 ease-out flex flex-col justify-between"
                           >
                             <div className="aspect-[4/3] w-full rounded-xl overflow-hidden bg-[#FAFAFA] dark:bg-zinc-950 flex items-center justify-center p-3 border border-black/5 dark:border-zinc-800 relative">
-                              <img 
-                                src={resolvedImg} 
+                              <img loading="lazy" decoding="async" src={resolvedImg} 
                                 alt={label}
                                 className="max-h-full max-w-full object-contain filter group-hover:scale-105 transition-transform duration-300 ease-out"
                                 referrerPolicy="no-referrer"
@@ -6219,8 +6208,7 @@ export default function App() {
                             className="group cursor-zoom-in bg-white dark:bg-zinc-900/60 p-5 rounded-3xl border border-[#EF7D24]/10 dark:border-zinc-800 shadow-md hover:shadow-2xl hover:-translate-y-2 transition-all duration-300 ease-out flex flex-col justify-between"
                           >
                             <div className="aspect-[4/5] sm:aspect-[16/10] w-full rounded-2xl overflow-hidden bg-[#FFFBF9] dark:bg-zinc-950 flex items-center justify-center p-3 sm:p-5 border border-[#EF7D24]/5 dark:border-[#EF7D24]/15 relative">
-                              <img 
-                                src={resolvedImg} 
+                              <img loading="lazy" decoding="async" src={resolvedImg} 
                                 alt="Poster Promosional Utama Putra Buluh"
                                 className="max-h-full max-w-full object-contain filter group-hover:scale-[1.02] transition-transform duration-500 ease-out"
                                 referrerPolicy="no-referrer"
@@ -6371,8 +6359,7 @@ export default function App() {
                             className="bg-white dark:bg-zinc-900/60 p-5 rounded-3xl border border-[#0661C4]/15 dark:border-zinc-800 shadow-sm hover:shadow-xl hover:-translate-y-2 group cursor-zoom-in transition-all duration-300 ease-out flex flex-col justify-between"
                           >
                             <div className="aspect-[4/3] w-full rounded-2xl overflow-hidden bg-[#FAFAFA] dark:bg-zinc-950 flex items-center justify-center p-3 border border-black/5 dark:border-zinc-800 relative">
-                              <img 
-                                src={resolvedImg} 
+                              <img loading="lazy" decoding="async" src={resolvedImg} 
                                 alt={label}
                                 className="max-h-full max-w-full object-contain filter group-hover:scale-105 transition-transform duration-300 ease-out"
                                 referrerPolicy="no-referrer"
@@ -6418,10 +6405,10 @@ export default function App() {
                           <span className="font-mono text-[8px] text-[#0661C4] uppercase font-bold tracking-widest block mb-2">PRIMARY DELIVERABLE — STUDENT ACTIVEWEAR</span>
                           <div className="grid grid-cols-2 gap-4">
                             <div className="aspect-[3/4] bg-[#F7FAFC] dark:bg-zinc-950 rounded-2xl flex items-center justify-center p-3 cursor-zoom-in group" onClick={() => setZoomImage(getBrandingImg("baju olahraga1.png"))}>
-                              <img src={getBrandingImg("baju olahraga1.png")} alt="Seragam Olahraga Depan" className="max-h-full max-w-full object-contain hover:scale-105 transition-transform duration-300" referrerPolicy="no-referrer" />
+                              <img loading="lazy" decoding="async" src={getBrandingImg("baju olahraga1.png")} alt="Seragam Olahraga Depan" className="max-h-full max-w-full object-contain hover:scale-105 transition-transform duration-300" referrerPolicy="no-referrer" />
                             </div>
                             <div className="aspect-[3/4] bg-[#F7FAFC] dark:bg-zinc-950 rounded-2xl flex items-center justify-center p-3 cursor-zoom-in group" onClick={() => setZoomImage(getBrandingImg("baju olahraga belakang.png"))}>
-                              <img src={getBrandingImg("baju olahraga belakang.png")} alt="Seragam Olahraga Belakang" className="max-h-full max-w-full object-contain hover:scale-105 transition-transform duration-300" referrerPolicy="no-referrer" />
+                              <img loading="lazy" decoding="async" src={getBrandingImg("baju olahraga belakang.png")} alt="Seragam Olahraga Belakang" className="max-h-full max-w-full object-contain hover:scale-105 transition-transform duration-300" referrerPolicy="no-referrer" />
                             </div>
                           </div>
                           <span className="font-sans text-xs font-bold text-[#1A365D] dark:text-zinc-100 block mt-3">Official Student Sportswear Blueprint</span>
@@ -6435,7 +6422,7 @@ export default function App() {
                           <div>
                             <span className="font-mono text-[8px] text-[#0661C4] uppercase font-bold tracking-widest block mb-2">UNIT APPAREL</span>
                             <div className="aspect-[4/3] bg-[#F7FAFC] dark:bg-zinc-950 rounded-2xl flex items-center justify-center p-3 cursor-zoom-in" onClick={() => setZoomImage(getBrandingImg("seragam ekstrakurikuler.png"))}>
-                              <img src={getBrandingImg("seragam ekstrakurikuler.png")} alt="Seragam Ekskul" className="max-h-full max-w-full object-contain hover:scale-105 transition-transform duration-300" referrerPolicy="no-referrer" />
+                              <img loading="lazy" decoding="async" src={getBrandingImg("seragam ekstrakurikuler.png")} alt="Seragam Ekskul" className="max-h-full max-w-full object-contain hover:scale-105 transition-transform duration-300" referrerPolicy="no-referrer" />
                             </div>
                           </div>
                           <div>
@@ -6447,13 +6434,13 @@ export default function App() {
                         <div className="grid grid-cols-2 gap-4">
                           <div className="bg-white dark:bg-zinc-900/60 p-3 rounded-2xl border border-[#0661C4]/15 dark:border-zinc-800 shadow-sm hover:shadow-lg transition-all duration-300 text-center">
                             <div className="aspect-square bg-[#F7FAFC] dark:bg-zinc-950 rounded-xl flex items-center justify-center p-2 cursor-zoom-in" onClick={() => setZoomImage(getBrandingImg("topi.png"))}>
-                              <img src={getBrandingImg("topi.png")} alt="Topi" className="max-h-full max-w-full object-contain" referrerPolicy="no-referrer" />
+                              <img loading="lazy" decoding="async" src={getBrandingImg("topi.png")} alt="Topi" className="max-h-full max-w-full object-contain" referrerPolicy="no-referrer" />
                             </div>
                             <span className="font-sans text-[10px] font-bold text-[#1A365D] dark:text-zinc-200 block mt-2">Embroidered Scholastic Cap</span>
                           </div>
                           <div className="bg-white dark:bg-zinc-900/60 p-3 rounded-2xl border border-[#0661C4]/15 dark:border-zinc-800 shadow-sm hover:shadow-lg transition-all duration-300 text-center">
                             <div className="aspect-square bg-[#F7FAFC] dark:bg-zinc-950 rounded-xl flex items-center justify-center p-2 cursor-zoom-in" onClick={() => setZoomImage(getBrandingImg("lanyard.png"))}>
-                              <img src={getBrandingImg("lanyard.png")} alt="Lanyard" className="max-h-full max-w-full object-contain" referrerPolicy="no-referrer" />
+                              <img loading="lazy" decoding="async" src={getBrandingImg("lanyard.png")} alt="Lanyard" className="max-h-full max-w-full object-contain" referrerPolicy="no-referrer" />
                             </div>
                             <span className="font-sans text-[10px] font-bold text-[#1A365D] dark:text-zinc-200 block mt-2">Woven Identity Lanyard</span>
                           </div>
@@ -6479,15 +6466,15 @@ export default function App() {
                         <span className="font-mono text-[8px] text-[#0661C4] uppercase font-extrabold tracking-widest block font-sans">GROUP I: CORPORATE IDENTITY CARD SYSTEM</span>
                         <div className="space-y-3">
                           <div className="border border-black/10 dark:border-zinc-800 rounded-xl overflow-hidden bg-[#FAFAFA] dark:bg-zinc-950 p-2 cursor-zoom-in" onClick={() => setZoomImage(getBrandingImg("idcard1.png"))}>
-                            <img src={getBrandingImg("idcard1.png")} alt="ID Card 1" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
+                            <img loading="lazy" decoding="async" src={getBrandingImg("idcard1.png")} alt="ID Card 1" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
                             <span className="text-center block text-[9px] font-mono font-bold text-[#718096] dark:text-zinc-400 mt-1">Student Identification Card (Navy)</span>
                           </div>
                           <div className="border border-black/10 dark:border-zinc-800 rounded-xl overflow-hidden bg-[#FAFAFA] dark:bg-zinc-950 p-2 cursor-zoom-in" onClick={() => setZoomImage(getBrandingImg("idcard2.png"))}>
-                            <img src={getBrandingImg("idcard2.png")} alt="ID Card 2" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
+                            <img loading="lazy" decoding="async" src={getBrandingImg("idcard2.png")} alt="ID Card 2" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
                             <span className="text-center block text-[9px] font-mono font-bold text-[#718096] dark:text-zinc-400 mt-1">Instructor &amp; Faculty Card (Silver)</span>
                           </div>
                           <div className="border border-black/10 dark:border-zinc-800 rounded-xl overflow-hidden bg-[#FAFAFA] dark:bg-zinc-950 p-2 cursor-zoom-in" onClick={() => setZoomImage(getBrandingImg("idcardd.png"))}>
-                            <img src={getBrandingImg("idcardd.png")} alt="ID Card Belakang" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
+                            <img loading="lazy" decoding="async" src={getBrandingImg("idcardd.png")} alt="ID Card Belakang" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
                             <span className="text-center block text-[9px] font-mono font-bold text-[#718096] dark:text-zinc-400 mt-1">Reverse Identity Card Profile Layout</span>
                           </div>
                         </div>
@@ -6500,15 +6487,15 @@ export default function App() {
                         <span className="font-mono text-[8px] text-[#0661C4] uppercase font-extrabold tracking-widest block font-sans">GROUP II: ACADEMIC STATIONERY</span>
                         <div className="space-y-3">
                           <div className="border border-black/10 dark:border-zinc-800 rounded-xl overflow-hidden bg-[#FAFAFA] dark:bg-zinc-950 p-2 cursor-zoom-in" onClick={() => setZoomImage(getBrandingImg("Buku.png"))}>
-                            <img src={getBrandingImg("Buku.png")} alt="Buku" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
+                            <img loading="lazy" decoding="async" src={getBrandingImg("Buku.png")} alt="Buku" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
                             <span className="text-center block text-[9px] font-mono font-bold text-[#718096] dark:text-zinc-400 mt-1">Notebook &amp; Administrative Ledger Covers</span>
                           </div>
                           <div className="border border-black/10 dark:border-zinc-800 rounded-xl overflow-hidden bg-[#FAFAFA] dark:bg-zinc-950 p-2 cursor-zoom-in" onClick={() => setZoomImage(getBrandingImg("Stempel.png"))}>
-                            <img src={getBrandingImg("Stempel.png")} alt="Stempel" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
+                            <img loading="lazy" decoding="async" src={getBrandingImg("Stempel.png")} alt="Stempel" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
                             <span className="text-center block text-[9px] font-mono font-bold text-[#718096] dark:text-zinc-400 mt-1">Self-Inking Authentication Stamp</span>
                           </div>
                           <div className="border border-black/10 dark:border-zinc-800 rounded-xl overflow-hidden bg-[#FAFAFA] dark:bg-zinc-950 p-2 cursor-zoom-in" onClick={() => setZoomImage(getBrandingImg("1A.png"))}>
-                            <img src={getBrandingImg("1A.png")} alt="1A Kop Surat" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
+                            <img loading="lazy" decoding="async" src={getBrandingImg("1A.png")} alt="1A Kop Surat" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
                             <span className="text-center block text-[9px] font-mono font-bold text-[#718096] dark:text-zinc-400 mt-1">Official Letterheads &amp; Unified Stationery</span>
                           </div>
                         </div>
@@ -6521,15 +6508,15 @@ export default function App() {
                         <span className="font-mono text-[8px] text-[#0661C4] uppercase font-extrabold tracking-widest block font-sans">GROUP III: EXHIBITS &amp; PUBLIC OUTREACH</span>
                         <div className="space-y-3">
                           <div className="border border-black/10 dark:border-zinc-800 rounded-xl overflow-hidden bg-[#FAFAFA] dark:bg-zinc-950 p-2 cursor-zoom-in" onClick={() => setZoomImage(getBrandingImg("bendera 1.png"))}>
-                            <img src={getBrandingImg("bendera 1.png")} alt="Bendera" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
+                            <img loading="lazy" decoding="async" src={getBrandingImg("bendera 1.png")} alt="Bendera" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
                             <span className="text-center block text-[9px] font-mono font-bold text-[#718096] dark:text-zinc-400 mt-1">Official SMPN 2 Margahayu Ceremonial Parade Flag</span>
                           </div>
                           <div className="border border-black/10 dark:border-zinc-800 rounded-xl overflow-hidden bg-[#FAFAFA] dark:bg-zinc-950 p-2 cursor-zoom-in" onClick={() => setZoomImage(getBrandingImg("banner1.png"))}>
-                            <img src={getBrandingImg("banner1.png")} alt="Banner" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
+                            <img loading="lazy" decoding="async" src={getBrandingImg("banner1.png")} alt="Banner" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
                             <span className="text-center block text-[9px] font-mono font-bold text-[#718096] dark:text-zinc-400 mt-1">Green Classroom Environmental Campaign Banner</span>
                           </div>
                           <div className="border border-black/10 dark:border-zinc-800 rounded-xl overflow-hidden bg-[#FAFAFA] dark:bg-zinc-950 p-2 cursor-zoom-in" onClick={() => setZoomImage(getBrandingImg("banner1.1.png"))}>
-                            <img src={getBrandingImg("banner1.1.png")} alt="Banner Alamat" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
+                            <img loading="lazy" decoding="async" src={getBrandingImg("banner1.1.png")} alt="Banner Alamat" className="w-full max-h-24 object-contain mx-auto" referrerPolicy="no-referrer" />
                             <span className="text-center block text-[9px] font-mono font-bold text-[#718096] dark:text-zinc-400 mt-1">Entrance Gate Architectural Marker</span>
                           </div>
                         </div>
@@ -6576,7 +6563,7 @@ export default function App() {
                               className="snap-center shrink-0 w-56 bg-white dark:bg-zinc-900/60 p-3.5 rounded-2xl border border-[#0661C4]/10 dark:border-zinc-800 shadow-sm hover:shadow-xl hover:-translate-y-2 transition-all duration-300 cursor-zoom-in"
                             >
                               <div className="aspect-square w-full rounded-xl overflow-hidden bg-[#F7FAFC] dark:bg-zinc-950 flex items-center justify-center p-3 border border-black/5 dark:border-zinc-800">
-                                <img src={resolvedImg} alt={item.title} className="max-h-full max-w-full object-contain" referrerPolicy="no-referrer" />
+                                <img loading="lazy" decoding="async" src={resolvedImg} alt={item.title} className="max-h-full max-w-full object-contain" referrerPolicy="no-referrer" />
                               </div>
                               <span className="font-mono text-[7px] text-[#0661C4] dark:text-blue-400 uppercase font-bold tracking-widest mt-3 block">OFFICIAL SOUVENIR</span>
                               <span className="font-sans text-xs font-black text-[#1A365D] dark:text-zinc-100 block mt-0.5 leading-snug">{item.title}</span>
@@ -6629,29 +6616,37 @@ export default function App() {
 
                 </div>
               ) : selectedProject.id === 'iket-sunda' ? (
-                <IketSundaDetail 
-                  project={selectedProject} 
-                  resolveStickerImage={resolveStickerImage} 
-                  setZoomImage={setZoomImage} 
-                />
+                <Suspense fallback={<div className="flex-grow p-8 flex items-center justify-center"><div className="w-8 h-8 rounded-full border-2 border-brand-brown border-t-transparent animate-spin"></div></div>}>
+                  <IketSundaDetail 
+                    project={selectedProject} 
+                    resolveStickerImage={resolveStickerImage} 
+                    setZoomImage={setZoomImage} 
+                  />
+                </Suspense>
               ) : selectedProject.id === 'antaboga' ? (
-                <AntabogaDetail 
-                  project={selectedProject} 
-                  resolveStickerImage={resolveStickerImage} 
-                  setZoomImage={setZoomImage} 
-                />
+                <Suspense fallback={<div className="flex-grow p-8 flex items-center justify-center"><div className="w-8 h-8 rounded-full border-2 border-brand-brown border-t-transparent animate-spin"></div></div>}>
+                  <AntabogaDetail 
+                    project={selectedProject} 
+                    resolveStickerImage={resolveStickerImage} 
+                    setZoomImage={setZoomImage} 
+                  />
+                </Suspense>
               ) : selectedProject.id === 'poster-collection' ? (
-                <PosterCollectionDetail 
-                  project={selectedProject} 
-                  resolveStickerImage={resolveStickerImage} 
-                  setZoomImage={setZoomImage} 
-                />
+                <Suspense fallback={<div className="flex-grow p-8 flex items-center justify-center"><div className="w-8 h-8 rounded-full border-2 border-brand-brown border-t-transparent animate-spin"></div></div>}>
+                  <PosterCollectionDetail 
+                    project={selectedProject} 
+                    resolveStickerImage={resolveStickerImage} 
+                    setZoomImage={setZoomImage} 
+                  />
+                </Suspense>
               ) : selectedProject.id === 'sticker-pack-merch' ? (
-                <StickerPackDetail 
-                  project={selectedProject} 
-                  resolveStickerImage={resolveStickerImage} 
-                  setZoomImage={setZoomImage} 
-                />
+                <Suspense fallback={<div className="flex-grow p-8 flex items-center justify-center"><div className="w-8 h-8 rounded-full border-2 border-brand-brown border-t-transparent animate-spin"></div></div>}>
+                  <StickerPackDetail 
+                    project={selectedProject} 
+                    resolveStickerImage={resolveStickerImage} 
+                    setZoomImage={setZoomImage} 
+                  />
+                </Suspense>
               ) : (
                 <div className="flex-grow p-6 md:p-8 space-y-8 overflow-y-auto">
                   
@@ -6843,8 +6838,7 @@ export default function App() {
               transition={{ type: "spring", damping: 25, stiffness: 180 }}
               className="relative max-w-[92vw] max-h-[85vh] z-10 flex flex-col items-center justify-center"
             >
-              <img 
-                src={zoomImage} 
+              <img loading="lazy" decoding="async" src={zoomImage} 
                 alt="Zoomed Detail Panel Check" 
                 className="max-w-full max-h-[80vh] object-contain rounded-2xl shadow-2xl border-4 border-brand-cream-dark/30"
                 referrerPolicy="no-referrer"

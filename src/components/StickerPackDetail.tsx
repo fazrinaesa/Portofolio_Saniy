@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import { motion } from 'motion/react';
 import { Maximize2, Sparkles, BookOpen, Layers, ShoppingBag, Palette, Layout, Award, Tag } from 'lucide-react';
 import { Project } from '../data';
@@ -92,8 +92,7 @@ export const StickerPackDetail: React.FC<StickerPackDetailProps> = ({
                 onClick={() => setZoomImage(resolveStickerImage(postImg))}
               >
                 <div className="aspect-[4/3] bg-gradient-to-tr from-[#FFF9F6] to-[#FAF5F0] dark:from-zinc-950 dark:to-zinc-900 rounded-2xl overflow-hidden flex items-center justify-center p-4 relative shadow-inner">
-                  <img 
-                    src={resolveStickerImage(postImg)} 
+                  <img loading="lazy" decoding="async" onLoad={(e) => e.currentTarget.classList.add('is-loaded')} src={resolveStickerImage(postImg)} 
                     alt={`Maket Postcard ${idx + 2}`} 
                     className="max-h-full max-w-full object-contain rounded-lg drop-shadow-md group-hover:scale-[1.04] transition-transform duration-500"
                     referrerPolicy="no-referrer"
@@ -165,8 +164,7 @@ export const StickerPackDetail: React.FC<StickerPackDetailProps> = ({
                   >
                     {/* Frame */}
                     <div className="aspect-square flex items-center justify-center p-3.5 bg-white/60 dark:bg-zinc-950/80 rounded-xl border border-brand-brown/5 dark:border-zinc-800 shadow-inner group-hover:scale-95 transition-transform duration-300">
-                      <img 
-                        src={resolvedSticker} 
+                      <img loading="lazy" decoding="async" onLoad={(e) => e.currentTarget.classList.add('is-loaded')} src={resolvedSticker} 
                         alt={stickerTitles[idx] || `Stiker ${idx + 1}`} 
                         className="max-h-full max-w-full object-contain filter drop-shadow-md group-hover:drop-shadow-lg"
                         referrerPolicy="no-referrer"

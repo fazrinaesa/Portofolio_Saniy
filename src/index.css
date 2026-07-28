@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;0,800;0,900;1,400;1,700&display=swap');
+/* Google Fonts sudah di-load di index.html dengan display=swap — tidak perlu @import di sini */
 @import "tailwindcss";
 
 @variant dark (&:where(.dark, .dark *));
@@ -164,4 +164,55 @@ html {
   font-weight: 400 !important;
 }
 
+/* =====================================================
+   PERFORMANCE: content-visibility untuk section bawah
+   Mencegah browser render elemen di luar viewport
+   ===================================================== */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 600px;
+}
 
+/* =====================================================
+   PERFORMANCE: prefers-reduced-motion
+   Disable animasi berat untuk pengguna yang memilih
+   reduced motion (aksesibilitas & performa)
+   ===================================================== */
+@media (prefers-reduced-motion: reduce) {
+  .float-slow,
+  .float-medium,
+  .animate-bob,
+  .animate-bob-delayed,
+  .animate-morph,
+  .animate-reveal,
+  .animate-twinkle,
+  .animate-scroll-arrow {
+    animation: none !important;
+  }
+  
+  .animate-reveal {
+    opacity: 1 !important;
+    clip-path: none !important;
+    transform: none !important;
+  }
+  
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+/* =====================================================
+   PERFORMANCE: will-change hints untuk elemen animasi
+   Memberi tahu browser untuk membuat layer GPU terpisah
+   ===================================================== */
+.float-slow,
+.float-medium,
+.animate-bob,
+.animate-bob-delayed {
+  will-change: transform;
+}
+
+.animate-morph {
+  will-change: border-radius;
+}

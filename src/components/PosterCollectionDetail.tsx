@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import { motion } from 'motion/react';
 import { Maximize2, Sparkles, BookOpen, AlertCircle, TrendingUp, Compass, Award } from 'lucide-react';
 import { Project } from '../data';
@@ -109,8 +109,7 @@ export const PosterCollectionDetail: React.FC<PosterCollectionDetailProps> = ({
               >
                 {/* Poster Frame Container */}
                 <div className="aspect-[3/4] bg-[#F7F3EE] dark:bg-zinc-950 rounded-2xl overflow-hidden flex items-center justify-center p-2 relative shadow-inner overflow-hidden">
-                  <img 
-                    src={resolvedPath} 
+                  <img loading="lazy" decoding="async" onLoad={(e) => e.currentTarget.classList.add('is-loaded')} src={resolvedPath} 
                     alt={item.title} 
                     className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform duration-700 rounded-lg drop-shadow-md"
                     referrerPolicy="no-referrer"

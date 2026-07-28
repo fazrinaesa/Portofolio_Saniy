@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+﻿import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ChevronLeft, ChevronRight, Maximize2, Sparkles, Check, Heart, Shield, BookOpen } from 'lucide-react';
 import { Project } from '../data';
@@ -103,8 +103,7 @@ export const IketSundaDetail: React.FC<IketSundaDetailProps> = ({
                   className="w-full h-full flex items-center justify-center cursor-zoom-in relative p-6 md:p-12"
                   onClick={() => setZoomImage(resolveStickerImage(mockups[activeSlide]))}
                 >
-                  <img 
-                    src={resolveStickerImage(mockups[activeSlide])} 
+                  <img loading="lazy" decoding="async" onLoad={(e) => e.currentTarget.classList.add('is-loaded')} src={resolveStickerImage(mockups[activeSlide])} 
                     alt={`Mockup ${activeSlide + 1}`} 
                     className="max-h-full max-w-full object-contain hover:scale-[1.04] transition-transform duration-500 rounded-lg drop-shadow-md"
                     referrerPolicy="no-referrer"
@@ -190,8 +189,7 @@ export const IketSundaDetail: React.FC<IketSundaDetailProps> = ({
                 onClick={() => setZoomImage(resolveStickerImage(artboardPath))}
               >
                 <div className="aspect-[4/3] bg-[#F8FAFC] dark:bg-zinc-850/60 rounded-2xl overflow-hidden flex items-center justify-center p-4">
-                  <img 
-                    src={resolveStickerImage(artboardPath)} 
+                  <img loading="lazy" decoding="async" onLoad={(e) => e.currentTarget.classList.add('is-loaded')} src={resolveStickerImage(artboardPath)} 
                     alt={`Artboard ${idx + 1}`} 
                     className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform duration-500"
                     referrerPolicy="no-referrer"
@@ -240,8 +238,7 @@ export const IketSundaDetail: React.FC<IketSundaDetailProps> = ({
               onClick={() => setZoomImage(resolveStickerImage(realProductPhoto))}
             >
               <div className="aspect-square bg-[#F8FAFC] dark:bg-zinc-850/60 rounded-2xl overflow-hidden flex items-center justify-center p-3 relative">
-                <img 
-                  src={resolveStickerImage(realProductPhoto)} 
+                <img loading="lazy" decoding="async" onLoad={(e) => e.currentTarget.classList.add('is-loaded')} src={resolveStickerImage(realProductPhoto)} 
                   alt="Foto Produk Nyata" 
                   className="max-h-full max-w-full object-contain rounded-xl shadow-sm group-hover:scale-105 transition-transform duration-500" 
                   referrerPolicy="no-referrer"

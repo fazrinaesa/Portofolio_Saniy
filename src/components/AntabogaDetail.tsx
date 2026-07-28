@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+﻿import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ChevronLeft, ChevronRight, Maximize2, Sparkles, BookOpen, FileText, Download, ExternalLink, RefreshCw } from 'lucide-react';
 import { Project } from '../data';
@@ -189,8 +189,7 @@ export const AntabogaDetail: React.FC<AntabogaDetailProps> = ({
                     className="w-full h-full flex items-center justify-center cursor-zoom-in relative"
                     onClick={() => setZoomImage(resolveStickerImage(characters[activeSlide]))}
                   >
-                    <img 
-                      src={resolveStickerImage(characters[activeSlide])} 
+                    <img loading="lazy" decoding="async" onLoad={(e) => e.currentTarget.classList.add('is-loaded')} src={resolveStickerImage(characters[activeSlide])} 
                       alt={characterMeta[activeSlide]?.name || `Character ${activeSlide + 1}`} 
                       className="max-h-full max-w-full object-contain hover:scale-[1.06] transition-transform duration-500 rounded-xl"
                       referrerPolicy="no-referrer"
